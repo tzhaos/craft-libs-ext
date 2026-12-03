@@ -182,7 +182,9 @@ fn paint_node(ui: &Ui, node: &MNode, x: f32, baseline_y: f32, m: MathMetrics, si
         MNode::Acc { chr, e } => {
             let em = measure_arg(ui, e, size, display, theme, depth + 1);
             paint_arg(ui, e, Pos2::new(x + (m.width - em.width) * 0.5, baseline_y), size, display, theme, depth + 1);
-            paint_accent(ui, *chr, x + m.width * 0.5, baseline_y - em.ascent, em.width.max(size * 0.45), size, theme.text);
+            // Hug the cap-height of the base glyph (with a slight italic slant nudge).
+            let cap_y = baseline_y - (em.ascent - size * 0.16).max(size * 0.52);
+            paint_accent(ui, *chr, x + m.width * 0.5 + size * 0.06, cap_y, em.width.min(size * 0.72), size, theme.text);
         }
         MNode::Bar { top, e } => {
             let em = measure_arg(ui, e, size, display, theme, depth + 1);
@@ -547,16 +549,17 @@ fn measure_nary(
 
     let op_half_h = op_g.size().y * 0.5;
     let axis = math_axis(size);
+    let lead = size * 0.14;
     if use_und_ovr {
         let col_w = op_g.size().x.max(subm.width).max(supm.width);
         let asc = (axis + op_half_h + if supm.width > 0.0 { supm.height() + 2.0 } else { 0.0 }).max(em.ascent);
         let desc = (op_half_h - axis + if subm.width > 0.0 { subm.height() + 2.0 } else { 0.0 }).max(em.descent).max(size * 0.25);
-        MathMetrics { width: col_w + size * 0.22 + em.width, ascent: asc, descent: desc }
+        MathMetrics { width: lead + col_w + size * 0.22 + em.width, ascent: asc, descent: desc }
     } else {
         let lim_w = subm.width.max(supm.width);
         let asc = (axis + op_half_h + supm.ascent * 0.35).max(em.ascent);
         let desc = (op_half_h - axis + subm.descent * 0.45).max(em.descent).max(size * 0.25);
-        MathMetrics { width: op_g.size().x + lim_w + size * 0.20 + em.width, ascent: asc, descent: desc }
+        MathMetrics { width: lead + op_g.size().x + lim_w + size * 0.20 + em.width, ascent: asc, descent: desc }
     }
 }
 
@@ -593,6 +596,7 @@ fn paint_nary(
 
     let center_y = baseline_y - math_axis(size);
     let op_half_h = op_g.size().y * 0.5;
+    let x = x + size * 0.14;
     if use_und_ovr {
         let col_w = op_g.size().x.max(subm.width).max(supm.width);
         ui.painter().galley(Pos2::new(x + (col_w - op_g.size().x) * 0.5, center_y - op_half_h), op_g, theme.text);
@@ -643,9 +647,9 @@ fn measure_delim(
         asc = asc.max(em.ascent);
         desc = desc.max(em.descent);
     }
-    let delim_w = (size * 0.40).clamp(5.5, 11.0);
+    let delim_w = (size * 0.48).clamp(6.5, 13.0);
     let w = (if beg.is_some() { delim_w } else { 0.0 }) + inner_w + (if end.is_some() { delim_w } else { 0.0 });
-    MathMetrics { width: w, ascent: asc + 1.5, descent: desc + 1.5 }
+    MathMetrics { width: w, ascent: asc + 2.0, descent: desc + 2.0 }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -663,9 +667,9 @@ fn paint_delim(
     theme: &PreviewTheme,
     depth: usize,
 ) {
-    let delim_w = (size * 0.40).clamp(5.5, 11.0);
-    let top_y = baseline_y - m.ascent + 1.0;
-    let bot_y = baseline_y + m.descent - 1.0;
+    let delim_w = (size * 0.48).clamp(6.5, 13.0);
+    let top_y = baseline_y - m.ascent + 1.5;
+    let bot_y = baseline_y + m.descent - 1.5;
     let mut cx = x;
 
     if let Some(ch) = beg {

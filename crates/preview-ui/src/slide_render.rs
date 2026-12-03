@@ -151,29 +151,43 @@ fn map_slide_rect(origin: Pos2, r: [f32; 4], sx: f32, sy: f32) -> Rect {
 }
 
 fn paint_slide_paragraphs(ui: &Ui, rect: Rect, paragraphs: &[SlideParagraph], scale: f32, default_ink: Color32) {
+    if paragraphs.is_empty() {
+        return;
+    }
     let p = ui.painter().with_clip_rect(rect);
-    let pad = 6.0;
-    let max_w = (rect.width() - pad * 2.0).max(24.0);
-    let mut y = rect.min.y + pad;
+    let pad_x = (14.0 * scale).clamp(8.0, 20.0);
+    let pad_y = (10.0 * scale).clamp(6.0, 16.0);
+    let max_w = (rect.width() - pad_x * 2.0).max(24.0);
 
-    for para in paragraphs {
-        if y > rect.max.y - 4.0 {
-            break;
-        }
+    let mut laid = Vec::with_capacity(paragraphs.len());
+    let mut total_h = 0.0f32;
+    for (i, para) in paragraphs.iter().enumerate() {
         let sz = (para.font_size * scale).clamp(9.0, 34.0);
         let col = para.color.map_or(default_ink, |[r, g, b]| Color32::from_rgb(r, g, b));
         let txt = if para.bullet { format!("• {}", para.text) } else { para.text.clone() };
         let g = p.layout(txt, FontId::proportional(sz), col, max_w);
+        let gap = if i + 1 < paragraphs.len() { (sz * 0.42).max(5.0) } else { 0.0 };
+        total_h += g.size().y + gap;
+        laid.push((para, g, col, gap));
+    }
+
+    // Vertically center single-paragraph banners/headers; keep multi-paragraph body cards top-aligned with clean padding.
+    let mut y = if paragraphs.len() == 1 && total_h + pad_y * 2.0 < rect.height() { rect.center().y - total_h * 0.5 } else { rect.min.y + pad_y };
+
+    for (para, g, col, gap) in laid {
+        if y > rect.max.y - 4.0 {
+            break;
+        }
         let tx = match para.align {
             TextAlign::Center => rect.center().x - g.size().x * 0.5,
-            TextAlign::Right => rect.max.x - pad - g.size().x,
-            TextAlign::Left | TextAlign::Justify => rect.min.x + pad,
+            TextAlign::Right => rect.max.x - pad_x - g.size().x,
+            TextAlign::Left | TextAlign::Justify => rect.min.x + pad_x,
         };
         p.galley(Pos2::new(tx, y), g.clone(), col);
         if para.bold {
             p.galley(Pos2::new(tx + 0.45, y), g.clone(), col);
         }
-        y += g.size().y + (sz * 0.35).max(4.0);
+        y += g.size().y + gap;
     }
 }
 

@@ -247,10 +247,11 @@ fn show_mixed_inline_flow(ui: &mut Ui, block_idx: usize, inlines: &[RichInline],
                     ui.label(job);
                 }
                 RichInline::Math { nodes, linear } => {
-                    let sz = 13.5;
+                    let sz = 13.0;
                     let m = measure_math(ui, nodes, sz, false, theme);
-                    let (r, resp) = ui.allocate_exact_size(Vec2::new(m.width.max(6.0) + 4.0, m.height().max(18.0)), Sense::hover());
-                    paint_math(ui, nodes, r.min.x + 2.0, r.min.y + m.ascent, sz, false, theme);
+                    let (r, resp) = ui.allocate_exact_size(Vec2::new(m.width.max(6.0) + 4.0, m.height().max(16.0)), Sense::hover());
+                    let base_y = r.min.y + m.ascent - 1.5;
+                    paint_math(ui, nodes, r.min.x + 2.0, base_y, sz, false, theme);
                     if !linear.is_empty() {
                         resp.on_hover_text(linear);
                     }
