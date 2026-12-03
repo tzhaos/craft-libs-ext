@@ -14,11 +14,14 @@ workspace = true
 craft-csv = { workspace = true }
 craft-doc-binary = { workspace = true }
 craft-docx = { workspace = true }
+craft-drawingml = { workspace = true }
 craft-encoding = { workspace = true }
 craft-flow = { workspace = true }
 craft-image-codecs = { workspace = true }
 craft-markdown = { workspace = true }
+craft-math = { workspace = true }
 craft-metadata = { workspace = true }
+craft-metafile = { workspace = true }
 craft-ods = { workspace = true }
 craft-pdf = { workspace = true }
 craft-pptx = { workspace = true }
@@ -34,6 +37,7 @@ craft-xlsx = { workspace = true }
 image = { workspace = true }
 serde = { workspace = true }
 similar = { workspace = true }
+tiny-skia = { workspace = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }

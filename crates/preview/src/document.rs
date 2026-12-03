@@ -1,29 +1,35 @@
 //! Pure-Rust read-only Office, Markdown, and PDF document preview powered by official ArtCraft crates:
-//! - Word (`.docx`, `.docm`, `.dotx`, `.dotm`) via `craft-docx` + `craft-wordmodel`
+//! - Word (`.docx`, `.docm`, `.dotx`, `.dotm`) via `craft-docx` + `craft-wordmodel` + `craft-math` + `craft-metafile`
 //! - Legacy Word 97–2003 (`.doc`) via `craft-doc-binary` + `craft-wordmodel`
 //! - Rich Text Format (`.rtf`) via `craft-rtf`
-//! - Markdown (`.md`, `.markdown`, `.mdown`, `.mkd`) via official `craft-markdown` + `craft-flow`
+//! - Markdown (`.md`, `.markdown`, `.mdown`, `.mkd`) via official `craft-markdown` + `craft-flow` + `craft-math` (LaTeX)
 //! - Spreadsheets (`.xlsx`, `.xlsm`, `.xlsb`, `.xls`, `.ods`) via `craft-xlsx`, `craft-xls`, and `craft-ods`
-//! - Presentations (`.pptx`, `.potx`, `.ppsx`) via `craft-pptx`
-//! - PDF (`.pdf`) via `craft-pdf` (bounded raster preview)
+//! - Presentations (`.pptx`, `.potx`, `.ppsx`) via `craft-pptx` + `craft-drawingml`
+//! - PDF (`.pdf`) via `craft-pdf` (bounded eager pages + on-demand lazy page rasterizer + baseline visual diff)
 
 use std::collections::BTreeMap;
 use std::path::Path;
+use std::sync::Arc;
+
+use craft_math::math::MNode;
 
 use crate::image_diff::RgbaBitmap;
+use crate::pptx_extract::parse_pptx_rich;
+use crate::rich_doc::{ChartModel, RichInline, RichSpan, RichTable, SlideElement, TextAlign, VectorGraphic};
 use crate::text_diff::{TextDiffModel, compute_text_diff_with_meta, decode_text_bytes};
+use crate::word_extract::{extract_wordmodel_rich, parse_markdown_math_inlines, rich_table_from_plain_rows};
 
 /// Maximum document byte size parsed eagerly into the preview inspector (64 MiB).
 pub const MAX_DOCUMENT_PREVIEW_BYTES: u64 = 64 * 1024 * 1024;
-const MAX_WORD_BLOCKS: usize = 600;
-const MAX_TABLE_ROWS: usize = 120;
-const MAX_TABLE_COLS: usize = 24;
+pub(crate) const MAX_WORD_BLOCKS: usize = 600;
+pub(crate) const MAX_TABLE_ROWS: usize = 120;
+pub(crate) const MAX_TABLE_COLS: usize = 24;
 const MAX_SHEET_ROWS: usize = 250;
 const MAX_SHEET_COLS: usize = 26;
-const MAX_PPTX_SLIDES: usize = 80;
-const MAX_PDF_PAGES: usize = 8;
-const MAX_PDF_TOTAL_PIXELS: u64 = 16_000_000;
-const TARGET_PDF_WIDTH_PX: f32 = 1040.0;
+pub(crate) const MAX_PPTX_SLIDES: usize = 80;
+const INITIAL_PDF_PAGES: usize = 6;
+const MAX_PDF_TOTAL_PIXELS: u64 = 18_000_000;
+const TARGET_PDF_WIDTH_PX: f32 = 1200.0;
 
 /// Supported read-only document formats.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -85,25 +91,56 @@ pub fn is_document_path(path: &str) -> bool {
     DocumentKind::from_path(path).is_some()
 }
 
-/// Inline formatted run inside a Word or Markdown block.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct RichSpan {
-    pub text: String,
-    pub bold: bool,
-    pub italic: bool,
-    pub code: bool,
-    pub strike: bool,
-}
-
 /// A structural block inside a Word or Markdown document preview.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 pub enum WordBlock {
-    Heading { level: u8, text: String },
-    Paragraph { text: String, spans: Vec<RichSpan>, bullet: bool, indent_level: u8 },
-    Quote { text: String },
-    CodeBlock { text: String },
+    Heading {
+        level: u8,
+        text: String,
+        align: TextAlign,
+    },
+    Paragraph {
+        text: String,
+        spans: Vec<RichSpan>,
+        inlines: Vec<RichInline>,
+        align: TextAlign,
+        bullet: bool,
+        indent_level: u8,
+    },
+    /// Standalone display-mode 2D mathematical equation (Word OMML or Markdown `$$...$$`).
+    Equation {
+        nodes: Vec<MNode>,
+        linear: String,
+        number: Option<String>,
+    },
+    /// Standalone embedded figure or MathType 7 OLE equation preview.
+    Image {
+        bitmap: RgbaBitmap,
+        width_pt: f32,
+        height_pt: f32,
+        alt: String,
+        caption: Option<String>,
+        is_ole_math: bool,
+    },
+    /// Embedded OOXML vector chart (`ChartSpec`).
+    Chart(ChartModel),
+    /// Embedded neutral vector graphic (SmartArt / complex chart fallback).
+    Graphic(VectorGraphic),
+    Quote {
+        text: String,
+    },
+    CodeBlock {
+        text: String,
+    },
     Rule,
-    Table { rows: Vec<Vec<String>> },
+    Table {
+        rows: Vec<Vec<String>>,
+        rich: Option<RichTable>,
+    },
+    Footnote {
+        label: String,
+        text: String,
+    },
 }
 
 /// One worksheet preview grid inside a spreadsheet workbook.
@@ -116,14 +153,18 @@ pub struct SpreadsheetSheet {
     pub truncated: bool,
 }
 
-/// One slide summary card inside a presentation deck.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// One slide inside a presentation deck, carrying both positioned 16:9 canvas elements and outline text.
+#[derive(Clone, Debug)]
 pub struct PresentationSlide {
     pub index: usize,
     pub title: String,
     pub paragraphs: Vec<String>,
     pub tables: Vec<Vec<Vec<String>>>,
     pub notes: String,
+    pub width_pt: f32,
+    pub height_pt: f32,
+    pub background: Option<[u8; 3]>,
+    pub elements: Vec<SlideElement>,
 }
 
 /// One rasterized PDF page.
@@ -136,10 +177,32 @@ pub struct PdfPagePreview {
 /// Format-specific parsed content for read-only rendering.
 #[derive(Clone, Debug)]
 pub enum DocumentContent {
-    Word { title: Option<String>, blocks: Vec<WordBlock>, word_count: usize, paragraph_count: usize, table_count: usize, truncated: bool },
-    Spreadsheet { sheets: Vec<SpreadsheetSheet> },
-    Presentation { title: Option<String>, slides: Vec<PresentationSlide>, total_slides: usize, truncated: bool },
-    Pdf { page_count: usize, rendered_pages: Vec<PdfPagePreview> },
+    Word {
+        title: Option<String>,
+        blocks: Vec<WordBlock>,
+        word_count: usize,
+        paragraph_count: usize,
+        table_count: usize,
+        truncated: bool,
+    },
+    Spreadsheet {
+        sheets: Vec<SpreadsheetSheet>,
+    },
+    Presentation {
+        title: Option<String>,
+        slides: Vec<PresentationSlide>,
+        total_slides: usize,
+        truncated: bool,
+    },
+    Pdf {
+        page_count: usize,
+        rendered_pages: Vec<PdfPagePreview>,
+        /// Raw PDF bytes retained (when <= 32 MiB) so viewers can rasterize additional pages on demand.
+        raw_pdf: Option<Arc<Vec<u8>>>,
+        /// Optional baseline PDF pages when both `old_file` and `new_file` exist (enables PDF Visual Diff).
+        baseline_pages: Vec<PdfPagePreview>,
+        baseline_raw_pdf: Option<Arc<Vec<u8>>>,
+    },
 }
 
 /// Headless read-only document preview payload with optional extracted/source text diff against baseline.
@@ -169,7 +232,20 @@ pub fn inspect_document_pair(repo_path: &str, old_file: Option<&Path>, new_file:
     }
 
     let target_bytes = std::fs::read(target).map_err(|e| format!("failed to read document: {e}"))?;
-    let (content, plain_text, encoding_label) = parse_document_for_path(repo_path, kind, &target_bytes)?;
+    let (mut content, plain_text, encoding_label) = parse_document_for_path(repo_path, kind, &target_bytes)?;
+
+    // For modified PDFs, also attach baseline PDF pages so UI can offer Side-by-Side / Swipe / Pixel Diff!
+    if kind == DocumentKind::Pdf
+        && let (Some(old_path), Some(_new_path)) = (old_file, new_file)
+        && std::fs::metadata(old_path).is_ok_and(|m| m.len() <= MAX_DOCUMENT_PREVIEW_BYTES)
+        && let Ok(old_bytes) = std::fs::read(old_path)
+        && old_bytes != target_bytes
+        && let Ok((DocumentContent::Pdf { rendered_pages: base_pages, raw_pdf: base_raw, .. }, _)) = parse_pdf(&old_bytes)
+        && let DocumentContent::Pdf { baseline_pages, baseline_raw_pdf, .. } = &mut content
+    {
+        *baseline_pages = base_pages;
+        *baseline_raw_pdf = base_raw;
+    }
 
     let text_diff = compute_optional_doc_text_diff(repo_path, kind, old_file, new_file, &plain_text, encoding_label);
 
@@ -211,6 +287,31 @@ pub fn parse_document_bytes(kind: DocumentKind, bytes: &[u8]) -> Result<(Documen
     Ok((content, plain))
 }
 
+/// Rasterizes a single page (`0`-indexed) of a PDF on demand for lazy pagination and high-zoom rendering.
+pub fn render_pdf_page_on_demand(bytes: &[u8], page_index: usize, target_width_px: f32) -> Result<PdfPagePreview, String> {
+    let pdf = craft_pdf::open_slice(bytes, None).map_err(|e| format!("PDF read error: {e}"))?;
+    let pages = pdf.pages();
+    let page = pages.get(page_index).ok_or_else(|| format!("PDF page {page_index} out of range"))?;
+    let cache = craft_pdf::raster::RenderCache::new();
+    let settings = Default::default();
+    let (pw, ph) = page.render_dimensions();
+    let clamped_target = target_width_px.clamp(400.0, 2400.0);
+    let scale = if pw.is_finite() && pw > 1.0 && ph.is_finite() && ph > 1.0 { (clamped_target / pw).clamp(0.75, 3.0) } else { 1.5 };
+    let opts = craft_pdf::raster::Options { scale: [scale, scale], background: [255, 255, 255, 255], ..Default::default() };
+    let raster = craft_pdf::raster::render(page, &cache, &settings, &opts).map_err(|e| format!("PDF raster error: {e}"))?;
+    Ok(PdfPagePreview {
+        page_index,
+        bitmap: RgbaBitmap {
+            width: raster.width,
+            height: raster.height,
+            orig_width: raster.width,
+            orig_height: raster.height,
+            byte_size: raster.bytes().len() as u64,
+            rgba: raster.bytes().to_vec(),
+        },
+    })
+}
+
 fn parse_document_for_path(repo_path: &str, kind: DocumentKind, bytes: &[u8]) -> Result<(DocumentContent, String, &'static str), String> {
     let ext = Path::new(repo_path).extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
     match kind {
@@ -244,7 +345,7 @@ fn parse_document_for_path(repo_path: &str, kind: DocumentKind, bytes: &[u8]) ->
             Ok((c, p, "UTF-8"))
         }
         DocumentKind::Presentation => {
-            let (c, p) = parse_pptx(bytes)?;
+            let (c, p) = parse_pptx_rich(bytes)?;
             Ok((c, p, "UTF-8"))
         }
         DocumentKind::Pdf => {
@@ -254,7 +355,8 @@ fn parse_document_for_path(repo_path: &str, kind: DocumentKind, bytes: &[u8]) ->
     }
 }
 
-/// Parses Markdown text into a structured [`DocumentContent::Word`] using official `craft-markdown` + `craft-flow`.
+/// Parses Markdown text into a structured [`DocumentContent::Word`] using official `craft-markdown`,
+/// `craft-flow`, and `craft-math` (for inline `$...$` and display `$$...$$` LaTeX equations).
 #[must_use]
 pub fn parse_markdown_str(text: &str) -> DocumentContent {
     let flow = craft_markdown::parse(text);
@@ -293,40 +395,15 @@ pub fn parse_markdown_str(text: &str) -> DocumentContent {
                     continue;
                 }
                 paragraph_count += 1;
-                match p.kind {
-                    craft_flow::Kind::Title => blocks.push(WordBlock::Heading { level: 1, text: plain }),
-                    craft_flow::Kind::Heading(lvl) => blocks.push(WordBlock::Heading { level: lvl.clamp(1, 3), text: plain }),
-                    craft_flow::Kind::Quote => blocks.push(WordBlock::Quote { text: plain }),
-                    craft_flow::Kind::Normal | craft_flow::Kind::Code | craft_flow::Kind::Rule => {
-                        let (bullet, indent_level) = p.list.map_or((false, 0), |li| (true, li.level.min(4)));
-                        blocks.push(WordBlock::Paragraph { text: plain, spans, bullet, indent_level });
-                    }
-                }
+                push_markdown_para_block(p, plain, spans, &mut blocks);
             }
             craft_flow::FBlock::Table(tbl) => {
                 flush_code(&mut code_accum, &mut blocks);
                 table_count += 1;
-                let mut rows = Vec::new();
-                for row in tbl.rows.iter().take(MAX_TABLE_ROWS) {
-                    let cells: Vec<String> = row
-                        .iter()
-                        .take(MAX_TABLE_COLS)
-                        .map(|c| {
-                            c.blocks
-                                .iter()
-                                .filter_map(|b| match b {
-                                    craft_flow::FBlock::Para(p) => Some(flow_inlines_plain(&p.inlines).trim().to_owned()),
-                                    craft_flow::FBlock::Table(_) => None,
-                                })
-                                .filter(|s| !s.is_empty())
-                                .collect::<Vec<_>>()
-                                .join(" ")
-                        })
-                        .collect();
-                    rows.push(cells);
-                }
+                let rows = extract_flow_table_rows(tbl);
                 if !rows.is_empty() {
-                    blocks.push(WordBlock::Table { rows });
+                    let rich = rich_table_from_plain_rows(&rows);
+                    blocks.push(WordBlock::Table { rows, rich: Some(rich) });
                 }
             }
         }
@@ -337,14 +414,52 @@ pub fn parse_markdown_str(text: &str) -> DocumentContent {
     DocumentContent::Word { title: None, blocks, word_count, paragraph_count, table_count, truncated }
 }
 
+fn push_markdown_para_block(p: &craft_flow::Para, plain: String, spans: Vec<RichSpan>, blocks: &mut Vec<WordBlock>) {
+    match p.kind {
+        craft_flow::Kind::Title => blocks.push(WordBlock::Heading { level: 1, text: plain, align: TextAlign::Left }),
+        craft_flow::Kind::Heading(lvl) => blocks.push(WordBlock::Heading { level: lvl.clamp(1, 3), text: plain, align: TextAlign::Left }),
+        craft_flow::Kind::Quote => blocks.push(WordBlock::Quote { text: plain }),
+        craft_flow::Kind::Normal | craft_flow::Kind::Code | craft_flow::Kind::Rule => {
+            let (display_eq, inlines) = parse_markdown_math_inlines(&spans);
+            if let Some((nodes, linear)) = display_eq {
+                blocks.push(WordBlock::Equation { nodes, linear, number: None });
+            } else {
+                let (bullet, indent_level) = p.list.map_or((false, 0), |li| (true, li.level.min(4)));
+                blocks.push(WordBlock::Paragraph { text: plain, spans, inlines, align: TextAlign::Left, bullet, indent_level });
+            }
+        }
+    }
+}
+
+fn extract_flow_table_rows(tbl: &craft_flow::FTable) -> Vec<Vec<String>> {
+    let mut rows = Vec::new();
+    for row in tbl.rows.iter().take(MAX_TABLE_ROWS) {
+        let cells: Vec<String> = row
+            .iter()
+            .take(MAX_TABLE_COLS)
+            .map(|c| {
+                c.blocks
+                    .iter()
+                    .filter_map(|b| match b {
+                        craft_flow::FBlock::Para(p) => Some(flow_inlines_plain(&p.inlines).trim().to_owned()),
+                        craft_flow::FBlock::Table(_) => None,
+                    })
+                    .filter(|s| !s.is_empty())
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            })
+            .collect();
+        rows.push(cells);
+    }
+    rows
+}
+
 fn flow_inlines_plain(inlines: &[craft_flow::Inline]) -> String {
     let mut out = String::new();
     for inl in inlines {
         match inl {
             craft_flow::Inline::Text(s, _) => out.push_str(s),
-            craft_flow::Inline::Image(img) if !img.alt.is_empty() => {
-                out.push_str(&img.alt);
-            }
+            craft_flow::Inline::Image(img) if !img.alt.is_empty() => out.push_str(&img.alt),
             craft_flow::Inline::Equation { linear, .. } => out.push_str(linear),
             craft_flow::Inline::Field { result, .. } => out.push_str(result),
             craft_flow::Inline::Ruby { base, .. } => out.push_str(base),
@@ -360,7 +475,7 @@ fn flow_inlines_spans(inlines: &[craft_flow::Inline]) -> Vec<RichSpan> {
         if let craft_flow::Inline::Text(s, fmt) = inl
             && !s.is_empty()
         {
-            spans.push(RichSpan { text: s.clone(), bold: fmt.bold, italic: fmt.italic, code: fmt.code, strike: fmt.strike });
+            spans.push(RichSpan { text: s.clone(), bold: fmt.bold, italic: fmt.italic, code: fmt.code, strike: fmt.strike, ..Default::default() });
         }
     }
     spans
@@ -368,60 +483,12 @@ fn flow_inlines_spans(inlines: &[craft_flow::Inline]) -> Vec<RichSpan> {
 
 fn parse_docx(bytes: &[u8]) -> Result<(DocumentContent, String), String> {
     let doc = craft_docx::read(bytes).map_err(|e| format!("DOCX read error: {e}"))?;
-    Ok(extract_wordmodel(&doc))
+    Ok(extract_wordmodel_rich(&doc))
 }
 
 fn parse_doc_binary(bytes: &[u8]) -> Result<(DocumentContent, String), String> {
     let doc = craft_doc_binary::read(bytes).map_err(|e| format!("DOC read error: {e}"))?;
-    Ok(extract_wordmodel(&doc))
-}
-
-fn extract_wordmodel(doc: &craft_wordmodel::Document) -> (DocumentContent, String) {
-    let title = (!doc.core.title.trim().is_empty()).then(|| doc.core.title.trim().to_owned());
-
-    let mut blocks = Vec::new();
-    let mut plain_lines = Vec::new();
-    let mut paragraph_count = 0usize;
-    let mut table_count = 0usize;
-    let mut truncated = false;
-
-    for block in &doc.body {
-        if blocks.len() >= MAX_WORD_BLOCKS {
-            truncated = true;
-            break;
-        }
-        match block.as_ref() {
-            craft_wordmodel::Block::Para(para) => {
-                let text = clean_word_text(&para.shown_text());
-                if text.is_empty() {
-                    continue;
-                }
-                paragraph_count += 1;
-                plain_lines.push(text.clone());
-                if let Some(level) = detect_heading_level(para) {
-                    blocks.push(WordBlock::Heading { level, text });
-                } else {
-                    let bullet = para.props.numbering.is_some();
-                    blocks.push(WordBlock::Paragraph { text, spans: Vec::new(), bullet, indent_level: 0 });
-                }
-            }
-            craft_wordmodel::Block::Table(table) => {
-                table_count += 1;
-                let rows = extract_word_table_rows(table);
-                for row in &rows {
-                    plain_lines.push(row.join("\t"));
-                }
-                if !rows.is_empty() {
-                    blocks.push(WordBlock::Table { rows });
-                }
-            }
-        }
-    }
-
-    let plain_text = plain_lines.join("\n");
-    let word_count = craft_wordmodel::count_words(&plain_text);
-
-    (DocumentContent::Word { title, blocks, word_count, paragraph_count, table_count, truncated }, plain_text)
+    Ok(extract_wordmodel_rich(&doc))
 }
 
 fn parse_rtf(bytes: &[u8]) -> Result<(DocumentContent, String), String> {
@@ -439,7 +506,7 @@ fn parse_rtf(bytes: &[u8]) -> Result<(DocumentContent, String), String> {
         }
         match block {
             craft_rtf::Block::Para(para) => {
-                let text = clean_word_text(&para.text());
+                let text = clean_rtf_text(&para.text());
                 if text.is_empty() {
                     continue;
                 }
@@ -448,15 +515,22 @@ fn parse_rtf(bytes: &[u8]) -> Result<(DocumentContent, String), String> {
                 if let Some(level) = para.outline_level
                     && level < 3
                 {
-                    blocks.push(WordBlock::Heading { level: level.saturating_add(1), text });
+                    blocks.push(WordBlock::Heading { level: level.saturating_add(1), text, align: TextAlign::Left });
                 } else {
-                    let spans = para
+                    let spans: Vec<RichSpan> = para
                         .runs
                         .iter()
                         .filter(|r| !r.text.is_empty())
-                        .map(|r| RichSpan { text: r.text.clone(), bold: r.fmt.bold, italic: r.fmt.italic, code: false, strike: r.fmt.strike })
+                        .map(|r| RichSpan {
+                            text: r.text.clone(),
+                            bold: r.fmt.bold,
+                            italic: r.fmt.italic,
+                            strike: r.fmt.strike,
+                            ..Default::default()
+                        })
                         .collect();
-                    blocks.push(WordBlock::Paragraph { text, spans, bullet: false, indent_level: 0 });
+                    let inlines = spans.iter().cloned().map(RichInline::Text).collect();
+                    blocks.push(WordBlock::Paragraph { text, spans, inlines, align: TextAlign::Left, bullet: false, indent_level: 0 });
                 }
             }
             craft_rtf::Block::Table(table) => {
@@ -468,7 +542,7 @@ fn parse_rtf(bytes: &[u8]) -> Result<(DocumentContent, String), String> {
                     .map(|row| {
                         row.iter()
                             .take(MAX_TABLE_COLS)
-                            .map(|cell| cell.paras.iter().map(|p| clean_word_text(&p.text())).filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" "))
+                            .map(|cell| cell.paras.iter().map(|p| clean_rtf_text(&p.text())).filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" "))
                             .collect()
                     })
                     .collect();
@@ -476,7 +550,8 @@ fn parse_rtf(bytes: &[u8]) -> Result<(DocumentContent, String), String> {
                     plain_lines.push(row.join("\t"));
                 }
                 if !rows.is_empty() {
-                    blocks.push(WordBlock::Table { rows });
+                    let rich = rich_table_from_plain_rows(&rows);
+                    blocks.push(WordBlock::Table { rows, rich: Some(rich) });
                 }
             }
         }
@@ -487,48 +562,8 @@ fn parse_rtf(bytes: &[u8]) -> Result<(DocumentContent, String), String> {
     Ok((DocumentContent::Word { title: None, blocks, word_count, paragraph_count, table_count, truncated }, plain_text))
 }
 
-fn clean_word_text(raw: &str) -> String {
+fn clean_rtf_text(raw: &str) -> String {
     raw.replace(['\u{000C}', '\u{000E}', '\u{FFFC}'], "").trim().to_owned()
-}
-
-fn detect_heading_level(para: &craft_wordmodel::Paragraph) -> Option<u8> {
-    if let Some(level) = para.props.outline_level
-        && level < 3
-    {
-        return Some(level.saturating_add(1));
-    }
-    let style = para.props.style.as_deref()?.trim().to_ascii_lowercase();
-    if style == "title" || style == "heading1" || style == "heading 1" || style == "1" {
-        return Some(1);
-    }
-    if style == "subtitle" || style == "heading2" || style == "heading 2" || style == "2" {
-        return Some(2);
-    }
-    if style.starts_with("heading") || style == "3" {
-        return Some(3);
-    }
-    None
-}
-
-fn extract_word_table_rows(table: &craft_wordmodel::Table) -> Vec<Vec<String>> {
-    let mut out = Vec::new();
-    for row in table.rows.iter().take(MAX_TABLE_ROWS) {
-        let mut cells = Vec::new();
-        for cell in row.cells.iter().take(MAX_TABLE_COLS) {
-            let mut parts = Vec::new();
-            for b in &cell.blocks {
-                if let Some(p) = b.as_para() {
-                    let t = clean_word_text(&p.shown_text());
-                    if !t.is_empty() {
-                        parts.push(t);
-                    }
-                }
-            }
-            cells.push(parts.join(" "));
-        }
-        out.push(cells);
-    }
-    out
 }
 
 fn parse_xlsx(bytes: &[u8]) -> Result<(DocumentContent, String), String> {
@@ -710,67 +745,6 @@ fn parse_ods(bytes: &[u8]) -> Result<(DocumentContent, String), String> {
     Ok((DocumentContent::Spreadsheet { sheets }, plain_parts.join("\n")))
 }
 
-fn parse_pptx(bytes: &[u8]) -> Result<(DocumentContent, String), String> {
-    let pres = craft_pptx::import(bytes, &craft_pptx::Plain).map_err(|e| format!("PPTX read error: {e}"))?;
-    let title = (!pres.props.title.trim().is_empty()).then(|| pres.props.title.trim().to_owned());
-    let total_slides = pres.slides.len();
-    let truncated = total_slides > MAX_PPTX_SLIDES;
-
-    let mut slides = Vec::new();
-    let mut plain_lines = Vec::new();
-
-    for (idx, slide) in pres.slides.iter().take(MAX_PPTX_SLIDES).enumerate() {
-        let slide_title = slide.title().trim().to_owned();
-        let mut paragraphs = Vec::new();
-        let mut tables = Vec::new();
-        collect_pptx_shapes(&slide.shapes, &slide_title, &mut paragraphs, &mut tables);
-        let notes = slide.notes_text().trim().to_owned();
-
-        plain_lines.push(format!("--- Slide {} ---", idx + 1));
-        if !slide_title.is_empty() {
-            plain_lines.push(slide_title.clone());
-        }
-        for p in &paragraphs {
-            plain_lines.push(p.clone());
-        }
-        if !notes.is_empty() {
-            plain_lines.push(format!("Notes: {notes}"));
-        }
-
-        slides.push(PresentationSlide { index: idx + 1, title: slide_title, paragraphs, tables, notes });
-    }
-
-    Ok((DocumentContent::Presentation { title, slides, total_slides, truncated }, plain_lines.join("\n")))
-}
-
-fn collect_pptx_shapes(shapes: &[craft_pptx::Shape], slide_title: &str, paragraphs: &mut Vec<String>, tables: &mut Vec<Vec<Vec<String>>>) {
-    craft_pptx::walk(shapes, &mut |shape, _depth| {
-        if let craft_pptx::ShapeKind::Table(tbl) = &shape.kind {
-            let mut rows = Vec::new();
-            for row in tbl.rows.iter().take(MAX_TABLE_ROWS) {
-                let cells: Vec<String> = row.cells.iter().take(MAX_TABLE_COLS).map(|c| c.text.text().trim().to_owned()).collect();
-                rows.push(cells);
-            }
-            if !rows.is_empty() {
-                tables.push(rows);
-            }
-            return;
-        }
-        if shape.ph_type().is_some_and(craft_pptx::PhType::is_title) {
-            return;
-        }
-        if let Some(body) = shape.text.as_ref() {
-            let raw = body.text();
-            for line in raw.lines() {
-                let t = line.trim();
-                if !t.is_empty() && t != slide_title {
-                    paragraphs.push(t.to_owned());
-                }
-            }
-        }
-    });
-}
-
 fn parse_pdf(bytes: &[u8]) -> Result<(DocumentContent, String), String> {
     let pdf = craft_pdf::open_slice(bytes, None).map_err(|e| format!("PDF read error: {e}"))?;
     let pages = pdf.pages();
@@ -784,9 +758,9 @@ fn parse_pdf(bytes: &[u8]) -> Result<(DocumentContent, String), String> {
     let mut rendered_pages = Vec::new();
     let mut total_pixels = 0u64;
 
-    for (idx, page) in pages.iter().take(MAX_PDF_PAGES).enumerate() {
+    for (idx, page) in pages.iter().take(INITIAL_PDF_PAGES).enumerate() {
         let (pw, ph) = page.render_dimensions();
-        let scale = if pw.is_finite() && pw > 1.0 && ph.is_finite() && ph > 1.0 { (TARGET_PDF_WIDTH_PX / pw).clamp(0.75, 2.0) } else { 1.25 };
+        let scale = if pw.is_finite() && pw > 1.0 && ph.is_finite() && ph > 1.0 { (TARGET_PDF_WIDTH_PX / pw).clamp(0.75, 2.2) } else { 1.35 };
         let opts = craft_pdf::raster::Options { scale: [scale, scale], background: [255, 255, 255, 255], ..Default::default() };
         if let Ok(raster) = craft_pdf::raster::render(page, &cache, &settings, &opts) {
             let px = u64::from(raster.width) * u64::from(raster.height);
@@ -812,7 +786,8 @@ fn parse_pdf(bytes: &[u8]) -> Result<(DocumentContent, String), String> {
         return Err("failed to rasterize any PDF page".to_owned());
     }
 
-    Ok((DocumentContent::Pdf { page_count, rendered_pages }, String::new()))
+    let raw_pdf = (bytes.len() <= 32 * 1024 * 1024).then(|| Arc::new(bytes.to_vec()));
+    Ok((DocumentContent::Pdf { page_count, rendered_pages, raw_pdf, baseline_pages: Vec::new(), baseline_raw_pdf: None }, String::new()))
 }
 
 #[cfg(test)]
@@ -820,30 +795,77 @@ mod tests {
     use super::*;
 
     #[test]
-    fn markdown_parses_headings_quotes_code_and_tables_via_official_craft_markdown() {
-        let md = "# Spec\n\n> Important note\n\n```rust\nfn main() {}\n```\n\n| A | B |\n|---|---|\n| 1 | 2 |\n";
+    fn markdown_parses_headings_quotes_code_tables_and_latex_math() {
+        let md = "# Spec\n\nEnergy satisfies $E = mc^2$ in special relativity.\n\n$$\\sum_{i=1}^{n} \\frac{x_i^2}{\\sqrt{n}}$$\n\n> Important note\n\n```rust\nfn main() {}\n```\n\n| A | B |\n|---|---|\n| 1 | 2 |\n";
         let content = parse_markdown_str(md);
         match content {
             DocumentContent::Word { blocks, table_count, .. } => {
                 assert_eq!(table_count, 1);
-                assert!(blocks.iter().any(|b| matches!(b, WordBlock::Heading { level: 1, text } if text == "Spec")));
+                assert!(blocks.iter().any(|b| matches!(b, WordBlock::Heading { level: 1, text, .. } if text == "Spec")));
+                assert!(blocks.iter().any(|b| matches!(b, WordBlock::Equation { nodes, .. } if !nodes.is_empty())));
+                assert!(blocks.iter().any(|b| match b {
+                    WordBlock::Paragraph { inlines, .. } => inlines.iter().any(|i| matches!(i, RichInline::Math { nodes, .. } if !nodes.is_empty())),
+                    _ => false,
+                }));
                 assert!(blocks.iter().any(|b| matches!(b, WordBlock::Quote { text } if text.contains("Important note"))));
                 assert!(blocks.iter().any(|b| matches!(b, WordBlock::CodeBlock { text } if text.contains("fn main()"))));
-                assert!(blocks.iter().any(|b| matches!(b, WordBlock::Table { rows } if rows.len() == 2)));
+                assert!(blocks.iter().any(|b| matches!(b, WordBlock::Table { rows, rich: Some(_) } if rows.len() == 2)));
             }
             _ => panic!("expected Word/Flow content for Markdown"),
         }
     }
 
     #[test]
-    fn docx_roundtrip_parses_headings_paragraphs_and_tables() {
+    fn docx_roundtrip_extracts_omml_equations_charts_and_merged_tables() {
         let mut doc = craft_wordmodel::Document::default();
-        doc.core.title = "Craft Preview Spec".to_owned();
-        doc.body.push(craft_wordmodel::para_block(craft_wordmodel::Paragraph::with_text("Overview", Default::default()).styled("Heading1")));
+        doc.core.title = "Quantitative Paper".to_owned();
+        doc.body.push(craft_wordmodel::para_block(craft_wordmodel::Paragraph::with_text("1. Model", Default::default()).styled("Heading1")));
+
+        // Display OMML equation
+        let mut eq_para = craft_wordmodel::Paragraph::new();
+        eq_para.text.push(craft_wordmodel::para::OBJ);
+        eq_para.runs.push(craft_wordmodel::Run { len: craft_wordmodel::para::OBJ.len_utf8(), props: Default::default() });
+        let tree = craft_math::math_latex::parse_latex(r"Y_{it} = \alpha_i + \beta \frac{X_{it}}{\sqrt{N}}");
+        eq_para.objects.push(craft_wordmodel::InlineObject::Equation {
+            linear: craft_math::math::to_linear(&tree),
+            display: true,
+            math: craft_math::Math { nodes: tree, ..Default::default() },
+        });
+        doc.body.push(craft_wordmodel::para_block(eq_para));
+
+        // Embedded chart
+        let mut ch_para = craft_wordmodel::Paragraph::new();
+        ch_para.text.push(craft_wordmodel::para::OBJ);
+        ch_para.runs.push(craft_wordmodel::Run { len: craft_wordmodel::para::OBJ.len_utf8(), props: Default::default() });
+        let mut spec = craft_wordmodel::chart::ChartSpec::sample(craft_wordmodel::chart::ChartType::Column);
+        spec.title = Some("Quarterly Performance".to_owned());
+        let graphic = craft_wordmodel::graphic::Graphic {
+            kind: craft_wordmodel::graphic::GraphicKind::Chart,
+            chart: Some(Arc::new(spec)),
+            w: 420.0,
+            h: 240.0,
+            ..Default::default()
+        };
+        ch_para.objects.push(craft_wordmodel::InlineObject::Graphic {
+            w: 420.0,
+            h: 240.0,
+            alt: "Perf".to_owned(),
+            float: Default::default(),
+            graphic: Arc::new(graphic),
+        });
+        doc.body.push(craft_wordmodel::para_block(ch_para));
+
         let bytes = craft_docx::write(&doc).expect("write docx");
         let (content, plain) = parse_document_bytes(DocumentKind::Word, &bytes).expect("parse docx");
-        assert!(plain.contains("Overview"));
-        assert!(matches!(content, DocumentContent::Word { title: Some(_), .. }));
+        assert!(plain.contains("1. Model"));
+        match content {
+            DocumentContent::Word { title, blocks, .. } => {
+                assert_eq!(title.as_deref(), Some("Quantitative Paper"));
+                assert!(blocks.iter().any(|b| matches!(b, WordBlock::Equation { nodes, .. } if !nodes.is_empty())));
+                assert!(blocks.iter().any(|b| matches!(b, WordBlock::Chart(c) if c.title.as_deref() == Some("Quarterly Performance"))));
+            }
+            _ => panic!("expected Word content"),
+        }
     }
 
     #[test]

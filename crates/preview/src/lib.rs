@@ -1,5 +1,5 @@
 //! Headless content-first read-only document, Markdown, code, CSV, and image diff/preview models
-//! for Craft applications (`craft-ext`).
+//! for Craft applications (`craft-libs-ext`).
 
 #![forbid(unsafe_code)]
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
@@ -7,18 +7,26 @@
 pub mod csv_diff;
 pub mod document;
 pub mod image_diff;
+pub mod media_decode;
+pub mod pptx_extract;
+pub mod rich_doc;
 pub mod text_diff;
+pub mod word_extract;
 
 use std::path::Path;
 
 pub use crate::csv_diff::{CellDiffKind, CsvDiffModel, CsvDiffRow, DiffCell, compute_csv_diff, is_tabular_path};
 pub use crate::document::{
-    DocumentContent, DocumentKind, DocumentModel, MAX_DOCUMENT_PREVIEW_BYTES, PdfPagePreview, PresentationSlide, RichSpan, SpreadsheetSheet,
-    WordBlock, inspect_document_pair, is_document_path, parse_document_bytes, parse_markdown_str,
+    DocumentContent, DocumentKind, DocumentModel, MAX_DOCUMENT_PREVIEW_BYTES, PdfPagePreview, PresentationSlide, SpreadsheetSheet, WordBlock,
+    inspect_document_pair, is_document_path, parse_document_bytes, parse_markdown_str, render_pdf_page_on_demand,
 };
 pub use crate::image_diff::{
     DecodedImage, ImageDiffMetrics, ImageDiffMode, ImageDiffModel, RgbaBitmap, build_image_diff, build_image_diff_with_meta, decode_image_bytes,
     is_image_path, load_preview_bitmap, load_preview_with_meta, load_thumbnail_bitmap,
+};
+pub use crate::rich_doc::{
+    ChartKind, ChartModel, ChartSeriesData, RichInline, RichSpan, RichTable, RichTableCell, SlideElement, SlideParagraph, TextAlign, VectorGraphic,
+    VectorGraphicItem,
 };
 pub use crate::text_diff::{
     FORCED_TEXT_PREVIEW_BYTES, LineKind, MAX_TEXT_DIFF_BYTES, SideBySideRow, TextDiffModel, UnifiedRow, compute_text_diff,
