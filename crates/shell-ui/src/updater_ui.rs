@@ -355,7 +355,8 @@ fn paint_threads_row(ui: &mut Ui, max_threads: &mut u8, copy: &UpdateSettingsCop
 fn paint_prerelease_row(ui: &mut Ui, include_prereleases: &mut bool, copy: &UpdateSettingsCopy<'_>, palette: &CraftPalette) -> bool {
     let mut changed = false;
     centered_row(ui, 36.0, |ui| {
-        ui.vertical(|ui| {
+        let text_w = (ui.available_width() - 52.0).max(160.0);
+        ui.allocate_ui_with_layout(Vec2::new(text_w, 36.0), Layout::top_down(Align::Min), |ui| {
             ui.spacing_mut().item_spacing.y = 2.0;
             ui.label(RichText::new(copy.prerelease_label).size(12.0).strong().color(palette.text));
             ui.label(RichText::new(copy.prerelease_hint).size(11.0).color(palette.text_muted));

@@ -14,8 +14,12 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
+pub use craft_sys_icons::{NativeIconRgba, NativeIconSize};
 use egui::epaint::text::{FontInsert, FontPriority, InsertFontFamily};
-use egui::{Align2, Color32, ColorImage, Context, FontData, FontFamily, FontId, Id, Painter, Pos2, Rect, TextureHandle, TextureOptions, Vec2};
+use egui::{
+    Align2, Color32, ColorImage, Context, CornerRadius, FontData, FontFamily, FontId, Id, Painter, Pos2, Rect, Stroke, StrokeKind, TextureHandle,
+    TextureOptions, Vec2,
+};
 pub use lucide_icons::{Icon as LucideIcon, LUCIDE_FONT_BYTES};
 use resvg::usvg;
 use tiny_skia::{Pixmap, Transform};
@@ -25,6 +29,17 @@ pub const LUCIDE_FONT_FAMILY: &str = "lucide";
 
 const LUCIDE_INSTALLED_KEY: &str = "craft_icons_lucide_font_installed";
 const MATERIAL_CACHE_KEY: &str = "craft_icons_material_svg_cache";
+const NATIVE_CACHE_KEY: &str = "craft_icons_native_os_cache";
+
+/// Preferred iconography source for file and folder entries across Craft apps.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum FileIconSource {
+    /// Curated full-color VS Code Material Icon Theme SVGs (ideal for code editors).
+    #[default]
+    Material,
+    /// Host OS native file/folder icons (Windows Shell / macOS / Linux) with Material fallback.
+    Native,
+}
 
 /// Ensures the bundled Lucide icon font (`lucide_icons::LUCIDE_FONT_BYTES`) is installed in `ctx`.
 ///
@@ -532,6 +547,115 @@ pub fn paint_file_icon(painter: &Painter, rect: Rect, icon: FileIcon) {
     if let Some(tex_id) = resolve_material_texture(ctx, icon, bucket_px) {
         let draw_rect = Rect::from_center_size(Pos2::new(rect.center().x.round(), rect.center().y.round()), Vec2::splat(size_pt));
         painter.image(tex_id, draw_rect, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+enum NativeTexKey {
+    Folder { open: bool, size: NativeIconSize },
+    Extension { ext: String, size: NativeIconSize },
+}
+
+#[derive(Clone, Default)]
+struct NativeTextureCache {
+    entries: Arc<Mutex<HashMap<NativeTexKey, Option<TextureHandle>>>>,
+}
+
+fn native_size_for_rect(rect: Rect, ppp: f32) -> NativeIconSize {
+    let physical = rect.width().min(rect.height()) * ppp;
+    if physical > 30.0 { NativeIconSize::Large } else { NativeIconSize::Small }
+}
+
+fn resolve_native_texture(ctx: &Context, key: NativeTexKey) -> Option<egui::TextureId> {
+    let cache_id = Id::NULL.with(NATIVE_CACHE_KEY);
+    let cache = ctx.data_mut(|d| d.get_temp_mut_or_default::<NativeTextureCache>(cache_id).clone());
+    if let Ok(guard) = cache.entries.lock()
+        && let Some(entry) = guard.get(&key)
+    {
+        return entry.as_ref().map(TextureHandle::id);
+    }
+
+    let raw = match &key {
+        NativeTexKey::Folder { open, size } => craft_sys_icons::folder_icon_rgba(*open, *size),
+        NativeTexKey::Extension { ext, size } => craft_sys_icons::file_icon_rgba(ext, *size),
+    };
+    let handle = raw.and_then(|icon| {
+        let w = usize::try_from(icon.width).ok()?;
+        let h = usize::try_from(icon.height).ok()?;
+        let img = ColorImage::from_rgba_unmultiplied([w, h], &icon.rgba);
+        Some(ctx.load_texture(format!("craft_sys_{key:?}"), img, TextureOptions::LINEAR))
+    });
+    let tex_id = handle.as_ref().map(TextureHandle::id);
+    if let Ok(mut guard) = cache.entries.lock() {
+        guard.insert(key, handle);
+    }
+    tex_id
+}
+
+/// Paints the host OS native icon for a file path (no disk access), falling back to Material SVG
+/// on platforms or headless environments without native shell icon extraction.
+pub fn paint_native_file_icon(painter: &Painter, rect: Rect, path: &str) {
+    let ctx = painter.ctx();
+    let size_pt = rect.width().min(rect.height()).max(8.0);
+    let size = native_size_for_rect(rect, ctx.pixels_per_point().clamp(1.0, 4.0));
+    let ext = Path::new(path).extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+    if let Some(tex_id) = resolve_native_texture(ctx, NativeTexKey::Extension { ext, size }) {
+        let draw_rect = Rect::from_center_size(Pos2::new(rect.center().x.round(), rect.center().y.round()), Vec2::splat(size_pt));
+        painter.image(tex_id, draw_rect, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
+    } else {
+        paint_file_icon(painter, rect, file_icon_for_path(path));
+    }
+}
+
+/// Paints the host OS native folder icon (closed or open), falling back to Material SVG if unavailable.
+pub fn paint_native_folder_icon(painter: &Painter, rect: Rect, name: &str, open: bool) {
+    let ctx = painter.ctx();
+    let size_pt = rect.width().min(rect.height()).max(8.0);
+    let size = native_size_for_rect(rect, ctx.pixels_per_point().clamp(1.0, 4.0));
+    if let Some(tex_id) = resolve_native_texture(ctx, NativeTexKey::Folder { open, size }) {
+        let draw_rect = Rect::from_center_size(Pos2::new(rect.center().x.round(), rect.center().y.round()), Vec2::splat(size_pt));
+        painter.image(tex_id, draw_rect, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
+    } else {
+        paint_file_icon(painter, rect, folder_icon_for_name(name, open));
+    }
+}
+
+/// Paints a file icon using the requested [`FileIconSource`].
+pub fn paint_file_icon_with_source(painter: &Painter, rect: Rect, path: &str, source: FileIconSource) {
+    match source {
+        FileIconSource::Material => paint_file_icon(painter, rect, file_icon_for_path(path)),
+        FileIconSource::Native => paint_native_file_icon(painter, rect, path),
+    }
+}
+
+/// Paints a folder icon using the requested [`FileIconSource`].
+pub fn paint_folder_icon_with_source(painter: &Painter, rect: Rect, name: &str, open: bool, source: FileIconSource) {
+    match source {
+        FileIconSource::Material => paint_file_icon(painter, rect, folder_icon_for_name(name, open)),
+        FileIconSource::Native => paint_native_folder_icon(painter, rect, name, open),
+    }
+}
+
+/// Paints a crisp aspect-ratio-fitted thumbnail image centered inside `rect`, with optional
+/// backdrop fill and subtle `1px` border (Windows Explorer / macOS Finder grid-tile style).
+pub fn paint_fitted_thumbnail(painter: &Painter, rect: Rect, texture: &TextureHandle, rounding: f32, border: Color32, backdrop: Option<Color32>) {
+    let [tw, th] = texture.size();
+    if tw == 0 || th == 0 || rect.width() <= 1.0 || rect.height() <= 1.0 {
+        return;
+    }
+    let scale = (rect.width() / tw as f32).min(rect.height() / th as f32);
+    let draw_size = Vec2::new((tw as f32 * scale).round().max(1.0), (th as f32 * scale).round().max(1.0));
+    let draw_rect = Rect::from_center_size(Pos2::new(rect.center().x.round(), rect.center().y.round()), draw_size);
+    let cr = CornerRadius::same(rounding.round().clamp(0.0, 16.0) as u8);
+    if let Some(bg) = backdrop {
+        painter.rect_filled(draw_rect, cr, bg);
+    }
+    painter.add(
+        egui::epaint::RectShape::filled(draw_rect, cr, Color32::WHITE)
+            .with_texture(texture.id(), Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0))),
+    );
+    if border != Color32::TRANSPARENT {
+        painter.rect_stroke(draw_rect, cr, Stroke::new(1.0, border), StrokeKind::Inside);
     }
 }
 

@@ -27,6 +27,7 @@ craft-encoding = { path = "crates/encoding" }
 craft-fs-tree = { path = "crates/fs-tree" }
 craft-fs-tree-ui = { path = "crates/fs-tree-ui" }
 craft-icons = { path = "crates/icons" }
+craft-sys-icons = { path = "crates/sys-icons" }
 craft-syntax = { path = "crates/syntax" }
 craft-preview = { path = "crates/preview" }
 craft-preview-ui = { path = "crates/preview-ui" }
@@ -89,6 +90,7 @@ thiserror = "2"
 tiny-skia = "0.12"
 ureq = { version = "3.4", default-features = false, features = ["rustls-no-provider", "_ring", "gzip", "platform-verifier"] }
 web-time = "1.1"
+windows-sys = "0.61"
 zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
 
 [patch.crates-io]
