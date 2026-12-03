@@ -4,7 +4,7 @@ use egui::{
     Align, Color32, CornerRadius, CursorIcon, FontId, Frame, Layout, Margin, Order, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, Ui, Vec2,
 };
 
-use crate::controls::{ChipStyle, paint_hairline, paint_hairline_chip};
+use crate::controls::{ChipStyle, centered_row, paint_hairline, paint_hairline_chip};
 use crate::palette::CraftPalette;
 
 /// Returns the canonical elevated frame for an anchored [`CraftDropdown`] popover (`radius = 9`, `1px` border).
@@ -93,85 +93,90 @@ pub fn show_command_palette_card(
                 .inner_margin(Margin::same(0))
                 .shadow(egui::epaint::Shadow { offset: [0, 12], blur: 28, spread: 0, color: Color32::from_black_alpha(shadow_alpha) })
                 .show(ui, |ui| {
-                    ui.set_width(436.0);
-                    ui.spacing_mut().item_spacing.y = 0.0;
+                    ui.vertical(|ui| {
+                        ui.set_width(436.0);
+                        ui.spacing_mut().item_spacing.y = 0.0;
 
-                    // Search header
-                    Frame::new().inner_margin(Margin::symmetric(12, 10)).show(ui, |ui| {
-                        Frame::new()
-                            .fill(palette.floor)
-                            .stroke(Stroke::new(1.0, palette.border))
-                            .corner_radius(CornerRadius::same(6))
-                            .inner_margin(Margin::symmetric(10, 6))
-                            .show(ui, |ui| {
-                                ui.horizontal_centered(|ui| {
-                                    let edit_w = (ui.available_width() - 40.0).max(120.0);
-                                    let resp = ui.add(
-                                        egui::TextEdit::singleline(query)
-                                            .frame(Frame::NONE)
-                                            .hint_text(hint_text)
-                                            .font(FontId::proportional(12.0))
-                                            .desired_width(edit_w),
-                                    );
-                                    if !resp.has_focus() {
-                                        resp.request_focus();
-                                    }
-                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                        let (kr, _) = ui.allocate_exact_size(Vec2::new(30.0, 18.0), Sense::hover());
-                                        paint_hairline_chip(
-                                            ui.painter(),
-                                            kr,
-                                            "ESC",
-                                            ChipStyle {
-                                                fg: palette.text_muted,
-                                                bg: palette.panel,
-                                                border: palette.border,
-                                                dot: None,
-                                                mono: true,
-                                                font_size: 9.0,
-                                            },
+                        // Search header (`34px` fixed height, ZERO vertical expansion!)
+                        Frame::new().inner_margin(Margin::symmetric(12, 10)).show(ui, |ui| {
+                            ui.set_width(412.0);
+                            Frame::new()
+                                .fill(palette.floor)
+                                .stroke(Stroke::new(1.0, palette.border))
+                                .corner_radius(CornerRadius::same(6))
+                                .inner_margin(Margin::symmetric(10, 5))
+                                .show(ui, |ui| {
+                                    ui.set_width(392.0);
+                                    centered_row(ui, 24.0, |ui| {
+                                        let edit_w = (ui.available_width() - 40.0).max(120.0);
+                                        let resp = ui.add(
+                                            egui::TextEdit::singleline(query)
+                                                .frame(Frame::NONE)
+                                                .hint_text(hint_text)
+                                                .font(FontId::proportional(12.0))
+                                                .desired_width(edit_w),
                                         );
+                                        if !resp.has_focus() {
+                                            resp.request_focus();
+                                        }
+                                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                            let (kr, _) = ui.allocate_exact_size(Vec2::new(30.0, 18.0), Sense::hover());
+                                            paint_hairline_chip(
+                                                ui.painter(),
+                                                kr,
+                                                "ESC",
+                                                ChipStyle {
+                                                    fg: palette.text_muted,
+                                                    bg: palette.panel,
+                                                    border: palette.border,
+                                                    dot: None,
+                                                    mono: true,
+                                                    font_size: 9.0,
+                                                },
+                                            );
+                                        });
                                     });
                                 });
-                            });
-                    });
+                        });
 
-                    paint_hairline(ui, palette.divider);
+                        paint_hairline(ui, palette.divider);
 
-                    // Compact auto-height command rows (capped smoothly at 320px if huge)
-                    Frame::new().inner_margin(Margin::symmetric(8, 6)).show(ui, |ui| {
-                        egui::ScrollArea::vertical().max_height(320.0).auto_shrink([false, true]).show(ui, |ui| {
-                            ui.spacing_mut().item_spacing.y = 2.0;
-                            for (row_pos, (orig_idx, item)) in visible.iter().enumerate() {
-                                let (r, mut resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 30.0), Sense::click());
-                                if resp.hovered() {
-                                    resp = resp.on_hover_cursor(CursorIcon::PointingHand);
-                                }
-                                let p = ui.painter();
-                                let highlighted = resp.hovered() || row_pos == 0;
-                                if highlighted {
-                                    p.rect_filled(r, CornerRadius::same(6), palette.selected);
-                                }
-                                p.text(
-                                    Pos2::new(r.min.x + 10.0, r.center().y),
-                                    egui::Align2::LEFT_CENTER,
-                                    item.label,
-                                    FontId::proportional(11.5),
-                                    if highlighted { palette.text } else { palette.text_sec },
-                                );
-                                if !item.shortcut.is_empty() {
+                        // Compact auto-height command rows (capped smoothly at 320px if huge)
+                        Frame::new().inner_margin(Margin::symmetric(8, 6)).show(ui, |ui| {
+                            ui.set_width(420.0);
+                            egui::ScrollArea::vertical().max_height(320.0).auto_shrink([false, true]).show(ui, |ui| {
+                                ui.spacing_mut().item_spacing.y = 2.0;
+                                for (row_pos, (orig_idx, item)) in visible.iter().enumerate() {
+                                    let (r, mut resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 30.0), Sense::click());
+                                    if resp.hovered() {
+                                        resp = resp.on_hover_cursor(CursorIcon::PointingHand);
+                                    }
+                                    let p = ui.painter();
+                                    let highlighted = resp.hovered() || row_pos == 0;
+                                    if highlighted {
+                                        p.rect_filled(r, CornerRadius::same(6), palette.selected);
+                                    }
                                     p.text(
-                                        Pos2::new(r.max.x - 10.0, r.center().y),
-                                        egui::Align2::RIGHT_CENTER,
-                                        item.shortcut,
-                                        FontId::monospace(10.0),
-                                        palette.text_muted,
+                                        Pos2::new(r.min.x + 10.0, r.center().y),
+                                        egui::Align2::LEFT_CENTER,
+                                        item.label,
+                                        FontId::proportional(11.5),
+                                        if highlighted { palette.text } else { palette.text_sec },
                                     );
+                                    if !item.shortcut.is_empty() {
+                                        p.text(
+                                            Pos2::new(r.max.x - 10.0, r.center().y),
+                                            egui::Align2::RIGHT_CENTER,
+                                            item.shortcut,
+                                            FontId::monospace(10.0),
+                                            palette.text_muted,
+                                        );
+                                    }
+                                    if resp.clicked() {
+                                        activated = Some(*orig_idx);
+                                    }
                                 }
-                                if resp.clicked() {
-                                    activated = Some(*orig_idx);
-                                }
-                            }
+                            });
                         });
                     });
                 });
@@ -219,81 +224,83 @@ pub fn show_settings_shell(
                 .corner_radius(CornerRadius::same(10))
                 .inner_margin(Margin::same(0))
                 .show(ui, |ui| {
-                    ui.set_width(card_w);
-                    ui.set_min_height(card_h);
-                    ui.set_max_height(card_h);
-                    ui.spacing_mut().item_spacing.y = 0.0;
+                    ui.vertical(|ui| {
+                        ui.set_width(card_w);
+                        ui.set_min_height(card_h);
+                        ui.set_max_height(card_h);
+                        ui.spacing_mut().item_spacing.y = 0.0;
 
-                    // 42px crisp Settings Header ("设置" + close ×)
-                    Frame::new().inner_margin(Margin::symmetric(16, 0)).show(ui, |ui| {
-                        ui.set_height(41.0);
-                        ui.horizontal_centered(|ui| {
-                            ui.label(RichText::new(title).size(13.0).strong().color(palette.text));
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                let (cr, mut resp) = ui.allocate_exact_size(Vec2::splat(24.0), Sense::click());
-                                if resp.hovered() {
-                                    resp = resp.on_hover_cursor(CursorIcon::PointingHand);
-                                    ui.painter().rect_filled(cr, CornerRadius::same(5), palette.hover);
-                                }
-                                let p = ui.painter();
-                                let c = cr.center();
-                                let stroke = Stroke::new(1.4, if resp.hovered() { palette.text } else { palette.text_muted });
-                                p.line_segment([Pos2::new(c.x - 4.0, c.y - 4.0), Pos2::new(c.x + 4.0, c.y + 4.0)], stroke);
-                                p.line_segment([Pos2::new(c.x + 4.0, c.y - 4.0), Pos2::new(c.x - 4.0, c.y + 4.0)], stroke);
-                                if resp.clicked() {
-                                    close_clicked = true;
-                                }
-                            });
-                        });
-                    });
-                    paint_hairline(ui, palette.divider);
-
-                    // Two-column body: 172px left nav + 1px divider + right scrollable body
-                    let body_h = (card_h - 42.0).max(200.0);
-                    let nav_w = 172.0;
-                    let right_w = (card_w - nav_w - 1.0).max(320.0);
-                    ui.horizontal_top(|ui| {
-                        ui.spacing_mut().item_spacing.x = 0.0;
-                        // Left Navigation Rail
-                        ui.allocate_ui_with_layout(Vec2::new(nav_w, body_h), Layout::top_down(Align::Min), |ui| {
-                            Frame::new().inner_margin(Margin::symmetric(10, 12)).show(ui, |ui| {
-                                ui.spacing_mut().item_spacing.y = 4.0;
-                                for (idx, item) in nav_items.iter().enumerate() {
-                                    let (r, mut resp) = ui.allocate_exact_size(Vec2::new(nav_w - 20.0, 32.0), Sense::click());
+                        // 42px crisp Settings Header ("设置" + close ×)
+                        Frame::new().inner_margin(Margin::symmetric(16, 0)).show(ui, |ui| {
+                            ui.set_width(card_w - 32.0);
+                            centered_row(ui, 41.0, |ui| {
+                                ui.label(RichText::new(title).size(13.0).strong().color(palette.text));
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    let (cr, mut resp) = ui.allocate_exact_size(Vec2::splat(24.0), Sense::click());
                                     if resp.hovered() {
                                         resp = resp.on_hover_cursor(CursorIcon::PointingHand);
+                                        ui.painter().rect_filled(cr, CornerRadius::same(5), palette.hover);
                                     }
-                                    let is_act = idx == active_nav;
                                     let p = ui.painter();
-                                    if is_act {
-                                        p.rect_filled(r, CornerRadius::same(6), palette.selected);
-                                    } else if resp.hovered() {
-                                        p.rect_filled(r, CornerRadius::same(6), palette.hover);
+                                    let c = cr.center();
+                                    let stroke = Stroke::new(1.4, if resp.hovered() { palette.text } else { palette.text_muted });
+                                    p.line_segment([Pos2::new(c.x - 4.0, c.y - 4.0), Pos2::new(c.x + 4.0, c.y + 4.0)], stroke);
+                                    p.line_segment([Pos2::new(c.x + 4.0, c.y - 4.0), Pos2::new(c.x - 4.0, c.y + 4.0)], stroke);
+                                    if resp.clicked() {
+                                        close_clicked = true;
                                     }
-                                    p.text(
-                                        Pos2::new(r.min.x + 12.0, r.center().y),
-                                        egui::Align2::LEFT_CENTER,
-                                        item.label,
-                                        FontId::proportional(12.0),
-                                        if is_act { palette.text } else { palette.text_sec },
-                                    );
-                                    if resp.clicked() && !is_act {
-                                        picked_nav = Some(idx);
-                                    }
-                                }
+                                });
                             });
                         });
+                        paint_hairline(ui, palette.divider);
 
-                        // 1px Vertical Divider
-                        let (vr, _) = ui.allocate_exact_size(Vec2::new(1.0, body_h), Sense::hover());
-                        ui.painter().rect_filled(vr, 0.0, palette.divider);
+                        // Two-column body: 172px left nav + 1px divider + right scrollable body
+                        let body_h = (card_h - 42.0).max(200.0);
+                        let nav_w = 172.0;
+                        let right_w = (card_w - nav_w - 1.0).max(320.0);
+                        ui.horizontal_top(|ui| {
+                            ui.spacing_mut().item_spacing.x = 0.0;
+                            // Left Navigation Rail
+                            ui.allocate_ui_with_layout(Vec2::new(nav_w, body_h), Layout::top_down(Align::Min), |ui| {
+                                Frame::new().inner_margin(Margin::symmetric(10, 12)).show(ui, |ui| {
+                                    ui.spacing_mut().item_spacing.y = 4.0;
+                                    for (idx, item) in nav_items.iter().enumerate() {
+                                        let (r, mut resp) = ui.allocate_exact_size(Vec2::new(nav_w - 20.0, 32.0), Sense::click());
+                                        if resp.hovered() {
+                                            resp = resp.on_hover_cursor(CursorIcon::PointingHand);
+                                        }
+                                        let is_act = idx == active_nav;
+                                        let p = ui.painter();
+                                        if is_act {
+                                            p.rect_filled(r, CornerRadius::same(6), palette.selected);
+                                        } else if resp.hovered() {
+                                            p.rect_filled(r, CornerRadius::same(6), palette.hover);
+                                        }
+                                        p.text(
+                                            Pos2::new(r.min.x + 12.0, r.center().y),
+                                            egui::Align2::LEFT_CENTER,
+                                            item.label,
+                                            FontId::proportional(12.0),
+                                            if is_act { palette.text } else { palette.text_sec },
+                                        );
+                                        if resp.clicked() && !is_act {
+                                            picked_nav = Some(idx);
+                                        }
+                                    }
+                                });
+                            });
 
-                        // Right Content Pane
-                        ui.allocate_ui_with_layout(Vec2::new(right_w, body_h), Layout::top_down(Align::Min), |ui| {
-                            egui::ScrollArea::vertical().id_salt("craft_settings_body_scroll").auto_shrink([false, false]).show(ui, |ui| {
-                                Frame::new().inner_margin(Margin::symmetric(24, 18)).show(ui, |ui| {
-                                    ui.set_width((right_w - 48.0).max(200.0));
-                                    render_body(ui);
+                            // 1px Vertical Divider
+                            let (vr, _) = ui.allocate_exact_size(Vec2::new(1.0, body_h), Sense::hover());
+                            ui.painter().rect_filled(vr, 0.0, palette.divider);
+
+                            // Right Content Pane
+                            ui.allocate_ui_with_layout(Vec2::new(right_w, body_h), Layout::top_down(Align::Min), |ui| {
+                                egui::ScrollArea::vertical().id_salt("craft_settings_body_scroll").auto_shrink([false, false]).show(ui, |ui| {
+                                    Frame::new().inner_margin(Margin::symmetric(24, 18)).show(ui, |ui| {
+                                        ui.set_width((right_w - 48.0).max(200.0));
+                                        render_body(ui);
+                                    });
                                 });
                             });
                         });
