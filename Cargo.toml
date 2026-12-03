@@ -22,6 +22,7 @@ todo = "warn"
 [workspace.dependencies]
 # Internal craft-libs-ext crates (official craft-<capability> naming)
 craft-encoding = { path = "crates/encoding" }
+craft-icons = { path = "crates/icons" }
 craft-syntax = { path = "crates/syntax" }
 craft-preview = { path = "crates/preview" }
 craft-preview-ui = { path = "crates/preview-ui" }
@@ -55,12 +56,15 @@ egui = { version = "0.37", default-features = false }
 chardetng = "1.0"
 encoding_rs = "0.8"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif", "bmp", "tiff"] }
+lucide-icons = "1.86"
 proptest = "1"
+resvg = { version = "0.48", default-features = false }
 serde = { version = "1", features = ["derive"] }
 similar = "3.2"
 syntect = { version = "5.3", default-features = false, features = ["default-fancy"] }
 tempfile = "3"
 thiserror = "2"
+tiny-skia = "0.12"
 
 [patch.crates-io]
 hayro = { git = "https://github.com/storytold/craft-libs", rev = "b35f1f64f39dd05f98aba784dae7ea4dc79d9277" }

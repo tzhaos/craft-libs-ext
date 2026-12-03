@@ -517,6 +517,16 @@ version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=b35f1f64f39dd05f98aba784dae7ea4dc79d9277#b35f1f64f39dd05f98aba784dae7ea4dc79d9277"
 
 [[package]]
+name = "craft-icons"
+version = "0.1.0"
+dependencies = [
+ "egui",
+ "lucide-icons",
+ "resvg",
+ "tiny-skia",
+]
+
+[[package]]
 name = "craft-image-codecs"
 version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=b35f1f64f39dd05f98aba784dae7ea4dc79d9277#b35f1f64f39dd05f98aba784dae7ea4dc79d9277"
@@ -1533,6 +1543,12 @@ name = "log"
 version = "0.4.35"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
+
+[[package]]
+name = "lucide-icons"
+version = "1.86.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "95d8a5b1f5e99c9e1b270d03dcce6fee5eef487e23493e61657b00b04a5c3f19"
 
 [[package]]
 name = "md-5"

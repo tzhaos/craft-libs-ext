@@ -1,0 +1,495 @@
+//! Shared Lucide UI iconography (`lucide-icons`) and colorful VS Code Material file/folder SVG
+//! renderer (`resvg` + `tiny-skia`) for ArtCraft ecosystem applications.
+//!
+//! - **UI icons**: powered by [`lucide_icons::Icon`] (1,500+ official Lucide icons, ISC / MIT)
+//!   via `LUCIDE_FONT_BYTES` registered as a dedicated `egui` font family (`"lucide"`).
+//! - **File & folder icons**: powered by curated MIT-licensed SVGs from
+//!   `material-extensions/vscode-material-icon-theme`, rasterized on demand into DPI-aware
+//!   straight-RGBA `egui::TextureHandle`s with original full-color palettes preserved.
+
+#![forbid(unsafe_code)]
+#![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
+
+use std::collections::HashMap;
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+
+use egui::epaint::text::{FontInsert, FontPriority, InsertFontFamily};
+use egui::{Align2, Color32, ColorImage, Context, FontData, FontFamily, FontId, Id, Painter, Pos2, Rect, TextureHandle, TextureOptions, Vec2};
+pub use lucide_icons::{Icon as LucideIcon, LUCIDE_FONT_BYTES};
+use resvg::usvg;
+use tiny_skia::{Pixmap, Transform};
+
+/// Named `egui::FontFamily` under which the bundled Lucide TTF font is registered.
+pub const LUCIDE_FONT_FAMILY: &str = "lucide";
+
+const LUCIDE_INSTALLED_KEY: &str = "craft_icons_lucide_font_installed";
+const MATERIAL_CACHE_KEY: &str = "craft_icons_material_svg_cache";
+
+/// Ensures the bundled Lucide icon font (`lucide_icons::LUCIDE_FONT_BYTES`) is installed in `ctx`.
+///
+/// Safe and cheap to call repeatedly; performs a single idempotent `ctx.add_font(...)` per context.
+pub fn ensure_lucide_font_installed(ctx: &Context) {
+    let key = Id::NULL.with(LUCIDE_INSTALLED_KEY);
+    let already = ctx.data_mut(|d| d.get_temp::<bool>(key).unwrap_or(false));
+    if already {
+        return;
+    }
+    ctx.data_mut(|d| d.insert_temp(key, true));
+    ctx.add_font(FontInsert::new(
+        "craft_icons_lucide",
+        FontData::from_static(LUCIDE_FONT_BYTES),
+        vec![InsertFontFamily { family: FontFamily::Name(LUCIDE_FONT_FAMILY.into()), priority: FontPriority::Highest }],
+    ));
+}
+
+/// Paints any official [`LucideIcon`] centered inside `rect` in semantic `color`.
+pub fn paint_lucide(painter: &Painter, rect: Rect, icon: LucideIcon, color: Color32) {
+    ensure_lucide_font_installed(painter.ctx());
+    let size = rect.width().min(rect.height()).max(8.0);
+    let glyph = char::from(icon).to_string();
+    let font = FontId::new(size, FontFamily::Name(LUCIDE_FONT_FAMILY.into()));
+    let center = Pos2::new(rect.center().x.round(), rect.center().y.round());
+    painter.text(center, Align2::CENTER_CENTER, glyph, font, color);
+}
+
+/// Curated full-color file and folder icons sourced from MIT-licensed `vscode-material-icon-theme`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum FileIcon {
+    // Programming & Scripting
+    Rust,
+    Python,
+    JavaScript,
+    TypeScript,
+    Cpp,
+    C,
+    CSharp,
+    Go,
+    Java,
+    Kotlin,
+    Swift,
+    Lua,
+    Ruby,
+    Php,
+    R,
+    Html,
+    Css,
+    Sass,
+    Vue,
+    Svelte,
+    React,
+    Console,
+    Shader,
+    Jupyter,
+    Tex,
+    // Docs, Config & Tabular Data
+    Markdown,
+    Json,
+    Yaml,
+    Xml,
+    Table,
+    Document,
+    Word,
+    PowerPoint,
+    Pdf,
+    Git,
+    Docker,
+    Lock,
+    Settings,
+    // Visual, 3D, Weights & Binary Assets
+    Image,
+    Svg,
+    Video,
+    Audio,
+    Model3d,
+    Database,
+    Archive,
+    Executable,
+    DefaultFile,
+    // Folders (Closed & Open)
+    FolderBase,
+    FolderBaseOpen,
+    FolderSrc,
+    FolderSrcOpen,
+    FolderDocs,
+    FolderDocsOpen,
+    FolderImages,
+    FolderImagesOpen,
+    FolderScripts,
+    FolderScriptsOpen,
+    FolderConfig,
+    FolderConfigOpen,
+    FolderTest,
+    FolderTestOpen,
+    FolderDatabase,
+    FolderDatabaseOpen,
+    FolderResource,
+    FolderResourceOpen,
+    FolderApp,
+    FolderAppOpen,
+}
+
+impl FileIcon {
+    /// Complete catalog of bundled Material SVGs (verified by unit tests).
+    #[cfg(test)]
+    pub const ALL: &'static [Self] = &[
+        Self::Rust,
+        Self::Python,
+        Self::JavaScript,
+        Self::TypeScript,
+        Self::Cpp,
+        Self::C,
+        Self::CSharp,
+        Self::Go,
+        Self::Java,
+        Self::Kotlin,
+        Self::Swift,
+        Self::Lua,
+        Self::Ruby,
+        Self::Php,
+        Self::R,
+        Self::Html,
+        Self::Css,
+        Self::Sass,
+        Self::Vue,
+        Self::Svelte,
+        Self::React,
+        Self::Console,
+        Self::Shader,
+        Self::Jupyter,
+        Self::Tex,
+        Self::Markdown,
+        Self::Json,
+        Self::Yaml,
+        Self::Xml,
+        Self::Table,
+        Self::Document,
+        Self::Word,
+        Self::PowerPoint,
+        Self::Pdf,
+        Self::Git,
+        Self::Docker,
+        Self::Lock,
+        Self::Settings,
+        Self::Image,
+        Self::Svg,
+        Self::Video,
+        Self::Audio,
+        Self::Model3d,
+        Self::Database,
+        Self::Archive,
+        Self::Executable,
+        Self::DefaultFile,
+        Self::FolderBase,
+        Self::FolderBaseOpen,
+        Self::FolderSrc,
+        Self::FolderSrcOpen,
+        Self::FolderDocs,
+        Self::FolderDocsOpen,
+        Self::FolderImages,
+        Self::FolderImagesOpen,
+        Self::FolderScripts,
+        Self::FolderScriptsOpen,
+        Self::FolderConfig,
+        Self::FolderConfigOpen,
+        Self::FolderTest,
+        Self::FolderTestOpen,
+        Self::FolderDatabase,
+        Self::FolderDatabaseOpen,
+        Self::FolderResource,
+        Self::FolderResourceOpen,
+        Self::FolderApp,
+        Self::FolderAppOpen,
+    ];
+
+    /// Embedded raw SVG bytes for this Material icon.
+    #[must_use]
+    pub const fn svg_bytes(self) -> &'static [u8] {
+        match self {
+            Self::Rust => include_bytes!("../assets/material/rust.svg"),
+            Self::Python => include_bytes!("../assets/material/python.svg"),
+            Self::JavaScript => include_bytes!("../assets/material/javascript.svg"),
+            Self::TypeScript => include_bytes!("../assets/material/typescript.svg"),
+            Self::Cpp => include_bytes!("../assets/material/cpp.svg"),
+            Self::C => include_bytes!("../assets/material/c.svg"),
+            Self::CSharp => include_bytes!("../assets/material/csharp.svg"),
+            Self::Go => include_bytes!("../assets/material/go.svg"),
+            Self::Java => include_bytes!("../assets/material/java.svg"),
+            Self::Kotlin => include_bytes!("../assets/material/kotlin.svg"),
+            Self::Swift => include_bytes!("../assets/material/swift.svg"),
+            Self::Lua => include_bytes!("../assets/material/lua.svg"),
+            Self::Ruby => include_bytes!("../assets/material/ruby.svg"),
+            Self::Php => include_bytes!("../assets/material/php.svg"),
+            Self::R => include_bytes!("../assets/material/r.svg"),
+            Self::Html => include_bytes!("../assets/material/html.svg"),
+            Self::Css => include_bytes!("../assets/material/css.svg"),
+            Self::Sass => include_bytes!("../assets/material/sass.svg"),
+            Self::Vue => include_bytes!("../assets/material/vue.svg"),
+            Self::Svelte => include_bytes!("../assets/material/svelte.svg"),
+            Self::React => include_bytes!("../assets/material/react.svg"),
+            Self::Console => include_bytes!("../assets/material/console.svg"),
+            Self::Shader => include_bytes!("../assets/material/shader.svg"),
+            Self::Jupyter => include_bytes!("../assets/material/jupyter.svg"),
+            Self::Tex => include_bytes!("../assets/material/tex.svg"),
+            Self::Markdown => include_bytes!("../assets/material/markdown.svg"),
+            Self::Json => include_bytes!("../assets/material/json.svg"),
+            Self::Yaml => include_bytes!("../assets/material/yaml.svg"),
+            Self::Xml => include_bytes!("../assets/material/xml.svg"),
+            Self::Table => include_bytes!("../assets/material/table.svg"),
+            Self::Document => include_bytes!("../assets/material/document.svg"),
+            Self::Word => include_bytes!("../assets/material/word.svg"),
+            Self::PowerPoint => include_bytes!("../assets/material/powerpoint.svg"),
+            Self::Pdf => include_bytes!("../assets/material/pdf.svg"),
+            Self::Git => include_bytes!("../assets/material/git.svg"),
+            Self::Docker => include_bytes!("../assets/material/docker.svg"),
+            Self::Lock => include_bytes!("../assets/material/lock.svg"),
+            Self::Settings => include_bytes!("../assets/material/settings.svg"),
+            Self::Image => include_bytes!("../assets/material/image.svg"),
+            Self::Svg => include_bytes!("../assets/material/svg.svg"),
+            Self::Video => include_bytes!("../assets/material/video.svg"),
+            Self::Audio => include_bytes!("../assets/material/audio.svg"),
+            Self::Model3d => include_bytes!("../assets/material/3d.svg"),
+            Self::Database => include_bytes!("../assets/material/database.svg"),
+            Self::Archive => include_bytes!("../assets/material/zip.svg"),
+            Self::Executable => include_bytes!("../assets/material/exe.svg"),
+            Self::DefaultFile => include_bytes!("../assets/material/file.svg"),
+            Self::FolderBase => include_bytes!("../assets/material/folder-base.svg"),
+            Self::FolderBaseOpen => include_bytes!("../assets/material/folder-base-open.svg"),
+            Self::FolderSrc => include_bytes!("../assets/material/folder-src.svg"),
+            Self::FolderSrcOpen => include_bytes!("../assets/material/folder-src-open.svg"),
+            Self::FolderDocs => include_bytes!("../assets/material/folder-docs.svg"),
+            Self::FolderDocsOpen => include_bytes!("../assets/material/folder-docs-open.svg"),
+            Self::FolderImages => include_bytes!("../assets/material/folder-images.svg"),
+            Self::FolderImagesOpen => include_bytes!("../assets/material/folder-images-open.svg"),
+            Self::FolderScripts => include_bytes!("../assets/material/folder-scripts.svg"),
+            Self::FolderScriptsOpen => include_bytes!("../assets/material/folder-scripts-open.svg"),
+            Self::FolderConfig => include_bytes!("../assets/material/folder-config.svg"),
+            Self::FolderConfigOpen => include_bytes!("../assets/material/folder-config-open.svg"),
+            Self::FolderTest => include_bytes!("../assets/material/folder-test.svg"),
+            Self::FolderTestOpen => include_bytes!("../assets/material/folder-test-open.svg"),
+            Self::FolderDatabase => include_bytes!("../assets/material/folder-database.svg"),
+            Self::FolderDatabaseOpen => include_bytes!("../assets/material/folder-database-open.svg"),
+            Self::FolderResource => include_bytes!("../assets/material/folder-resource.svg"),
+            Self::FolderResourceOpen => include_bytes!("../assets/material/folder-resource-open.svg"),
+            Self::FolderApp => include_bytes!("../assets/material/folder-app.svg"),
+            Self::FolderAppOpen => include_bytes!("../assets/material/folder-app-open.svg"),
+        }
+    }
+}
+
+/// Resolves the best colorful Material [`FileIcon`] for a file path by filename and extension.
+#[must_use]
+pub fn file_icon_for_path(path: &str) -> FileIcon {
+    let p = Path::new(path);
+    let file_name = p.file_name().and_then(|s| s.to_str()).unwrap_or(path).to_ascii_lowercase();
+    if let Some(special) = special_filename_icon(&file_name) {
+        return special;
+    }
+    let ext = p.extension().and_then(|s| s.to_str()).unwrap_or("").to_ascii_lowercase();
+    extension_icon(&ext)
+}
+
+fn special_filename_icon(name: &str) -> Option<FileIcon> {
+    match name {
+        ".gitignore" | ".gitattributes" | ".gitmodules" | ".loreignore" => Some(FileIcon::Git),
+        "dockerfile" | "docker-compose.yml" | "docker-compose.yaml" => Some(FileIcon::Docker),
+        "cargo.lock" | "package-lock.json" | "pnpm-lock.yaml" | "yarn.lock" | "uv.lock" => Some(FileIcon::Lock),
+        "cargo.toml" | "rustfmt.toml" | "clippy.toml" | "deny.toml" => Some(FileIcon::Rust),
+        "license" | "license-mit" | "license-apache" | "notice" => Some(FileIcon::Document),
+        _ => None,
+    }
+}
+
+fn extension_icon(ext: &str) -> FileIcon {
+    if let Some(icon) = code_extension_icon(ext) {
+        return icon;
+    }
+    if let Some(icon) = doc_and_config_extension_icon(ext) {
+        return icon;
+    }
+    asset_extension_icon(ext)
+}
+
+fn code_extension_icon(ext: &str) -> Option<FileIcon> {
+    match ext {
+        "rs" => Some(FileIcon::Rust),
+        "py" | "pyi" | "pyw" => Some(FileIcon::Python),
+        "ipynb" => Some(FileIcon::Jupyter),
+        "js" | "mjs" | "cjs" => Some(FileIcon::JavaScript),
+        "ts" | "mts" | "cts" => Some(FileIcon::TypeScript),
+        "jsx" | "tsx" => Some(FileIcon::React),
+        "cpp" | "cc" | "cxx" | "hpp" | "hh" | "hxx" => Some(FileIcon::Cpp),
+        "c" | "h" => Some(FileIcon::C),
+        "cs" => Some(FileIcon::CSharp),
+        "go" => Some(FileIcon::Go),
+        "java" => Some(FileIcon::Java),
+        "kt" | "kts" => Some(FileIcon::Kotlin),
+        "swift" => Some(FileIcon::Swift),
+        "lua" => Some(FileIcon::Lua),
+        "rb" => Some(FileIcon::Ruby),
+        "php" => Some(FileIcon::Php),
+        "r" | "rmd" => Some(FileIcon::R),
+        "html" | "htm" => Some(FileIcon::Html),
+        "css" => Some(FileIcon::Css),
+        "scss" | "sass" => Some(FileIcon::Sass),
+        "vue" => Some(FileIcon::Vue),
+        "svelte" => Some(FileIcon::Svelte),
+        "sh" | "bash" | "zsh" | "ps1" | "psm1" | "bat" | "cmd" => Some(FileIcon::Console),
+        "wgsl" | "glsl" | "hlsl" | "vert" | "frag" | "slang" => Some(FileIcon::Shader),
+        "tex" | "bib" | "sty" => Some(FileIcon::Tex),
+        _ => None,
+    }
+}
+
+fn doc_and_config_extension_icon(ext: &str) -> Option<FileIcon> {
+    match ext {
+        "md" | "markdown" | "mdx" => Some(FileIcon::Markdown),
+        "json" | "jsonc" | "jsonl" | "ndjson" => Some(FileIcon::Json),
+        "yml" | "yaml" => Some(FileIcon::Yaml),
+        "xml" | "wxs" | "plist" | "xaml" => Some(FileIcon::Xml),
+        "toml" | "ini" | "cfg" | "conf" | "env" | "properties" => Some(FileIcon::Settings),
+        "csv" | "tsv" | "xlsx" | "xls" | "ods" => Some(FileIcon::Table),
+        "doc" | "docx" => Some(FileIcon::Word),
+        "ppt" | "pptx" => Some(FileIcon::PowerPoint),
+        "pdf" => Some(FileIcon::Pdf),
+        "txt" | "rtf" | "log" => Some(FileIcon::Document),
+        "lock" => Some(FileIcon::Lock),
+        _ => None,
+    }
+}
+
+fn asset_extension_icon(ext: &str) -> FileIcon {
+    match ext {
+        "svg" | "svgz" => FileIcon::Svg,
+        "png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp" | "tif" | "tiff" | "ico" | "dds" | "tga" | "exr" | "hdr" | "psd" | "psb" | "avif" | "qoi" => {
+            FileIcon::Image
+        }
+        "mp4" | "mov" | "mkv" | "webm" | "avi" => FileIcon::Video,
+        "wav" | "mp3" | "flac" | "ogg" | "aac" => FileIcon::Audio,
+        "fbx" | "glb" | "gltf" | "obj" | "stl" | "ply" | "blend" | "uasset" | "umap" | "usd" | "usda" | "usdc" | "usdz" => FileIcon::Model3d,
+        "safetensors" | "pt" | "pth" | "ckpt" | "onnx" | "gguf" | "parquet" | "h5" | "hdf5" | "npz" | "npy" | "sql" | "sqlite" | "db" => {
+            FileIcon::Database
+        }
+        "zip" | "tar" | "gz" | "tgz" | "7z" | "rar" | "zst" | "xz" => FileIcon::Archive,
+        "exe" | "dll" | "so" | "dylib" | "msi" | "bin" => FileIcon::Executable,
+        _ => FileIcon::DefaultFile,
+    }
+}
+
+/// Resolves a semantic colorful Material folder icon for directory `name` and open/closed state.
+#[must_use]
+pub fn folder_icon_for_name(name: &str, open: bool) -> FileIcon {
+    let seg = name.trim_matches('/').rsplit('/').next().unwrap_or(name).to_ascii_lowercase();
+    let pair = match seg.as_str() {
+        "src" | "crates" | "lib" | "libs" | "packages" => (FileIcon::FolderSrc, FileIcon::FolderSrcOpen),
+        "docs" | "doc" | "documentation" => (FileIcon::FolderDocs, FileIcon::FolderDocsOpen),
+        "images" | "img" | "imgs" | "raw_images" | "textures" | "photos" | "screenshots" => (FileIcon::FolderImages, FileIcon::FolderImagesOpen),
+        "scripts" | "script" | "tools" | "xtask" => (FileIcon::FolderScripts, FileIcon::FolderScriptsOpen),
+        "config" | "configs" | ".github" | ".cargo" | "settings" => (FileIcon::FolderConfig, FileIcon::FolderConfigOpen),
+        "tests" | "test" | "benches" | "spec" => (FileIcon::FolderTest, FileIcon::FolderTestOpen),
+        "checkpoints" | "weights" | "models" | "data" | "datasets" | "db" => (FileIcon::FolderDatabase, FileIcon::FolderDatabaseOpen),
+        "assets" | "resources" | "res" | "design" | "media" => (FileIcon::FolderResource, FileIcon::FolderResourceOpen),
+        "app" | "apps" => (FileIcon::FolderApp, FileIcon::FolderAppOpen),
+        _ => (FileIcon::FolderBase, FileIcon::FolderBaseOpen),
+    };
+    if open { pair.1 } else { pair.0 }
+}
+
+#[derive(Clone, Default)]
+struct MaterialTextureCache {
+    entries: Arc<Mutex<HashMap<(FileIcon, u32), TextureHandle>>>,
+}
+
+fn rasterize_material_svg(icon: FileIcon, px: u32) -> Option<ColorImage> {
+    let tree = usvg::Tree::from_data(icon.svg_bytes(), &usvg::Options::default()).ok()?;
+    let mut pixmap = Pixmap::new(px, px)?;
+    let sz = tree.size();
+    let sx = px as f32 / sz.width().max(1.0);
+    let sy = px as f32 / sz.height().max(1.0);
+    resvg::render(&tree, Transform::from_scale(sx, sy), &mut pixmap.as_mut());
+
+    // Unpremultiply RGBA so egui renders exact full-color Material pigments cleanly.
+    let mut rgba = Vec::with_capacity(pixmap.data().len());
+    for &[r, g, b, a] in pixmap.data().as_chunks::<4>().0 {
+        if a == 0 {
+            rgba.extend_from_slice(&[0, 0, 0, 0]);
+        } else if a == 255 {
+            rgba.extend_from_slice(&[r, g, b, 255]);
+        } else {
+            let af = f32::from(a) / 255.0;
+            let unpremul = |c: u8| -> u8 { (f32::from(c) / af).round().clamp(0.0, 255.0) as u8 };
+            rgba.push(unpremul(r));
+            rgba.push(unpremul(g));
+            rgba.push(unpremul(b));
+            rgba.push(a);
+        }
+    }
+    let dim = usize::try_from(px).ok()?;
+    Some(ColorImage::from_rgba_unmultiplied([dim, dim], &rgba))
+}
+
+fn resolve_material_texture(ctx: &Context, icon: FileIcon, physical_px: u32) -> Option<egui::TextureId> {
+    let cache_id = Id::NULL.with(MATERIAL_CACHE_KEY);
+    let cache = ctx.data_mut(|d| d.get_temp_mut_or_default::<MaterialTextureCache>(cache_id).clone());
+    if let Ok(guard) = cache.entries.lock()
+        && let Some(handle) = guard.get(&(icon, physical_px))
+    {
+        return Some(handle.id());
+    }
+    let image = rasterize_material_svg(icon, physical_px)?;
+    let handle = ctx.load_texture(format!("craft_mat_{icon:?}_{physical_px}"), image, TextureOptions::LINEAR);
+    let tex_id = handle.id();
+    if let Ok(mut guard) = cache.entries.lock() {
+        guard.insert((icon, physical_px), handle);
+    }
+    Some(tex_id)
+}
+
+/// Paints a crisp DPI-snapped full-color Material file/folder icon centered inside `rect`.
+pub fn paint_file_icon(painter: &Painter, rect: Rect, icon: FileIcon) {
+    let size_pt = rect.width().min(rect.height()).max(8.0);
+    let ctx = painter.ctx();
+    let ppp = ctx.pixels_per_point().clamp(1.0, 4.0);
+    let raw_px = (size_pt * ppp * 1.25).ceil() as u32;
+    let bucket_px = raw_px.clamp(20, 96).div_ceil(4) * 4;
+    if let Some(tex_id) = resolve_material_texture(ctx, icon, bucket_px) {
+        let draw_rect = Rect::from_center_size(Pos2::new(rect.center().x.round(), rect.center().y.round()), Vec2::splat(size_pt));
+        painter.image(tex_id, draw_rect, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{FileIcon, LUCIDE_FONT_BYTES, LucideIcon, file_icon_for_path, folder_icon_for_name, rasterize_material_svg};
+
+    #[test]
+    fn lucide_font_bytes_and_glyphs_are_available() {
+        assert!(LUCIDE_FONT_BYTES.len() > 100_000);
+        assert_ne!(char::from(LucideIcon::Search), char::from(LucideIcon::GitBranch));
+    }
+
+    #[test]
+    fn all_curated_material_svgs_parse_and_rasterize() {
+        for &icon in FileIcon::ALL {
+            let img = rasterize_material_svg(icon, 32).expect("valid material svg");
+            assert_eq!(img.size, [32, 32]);
+            let visible = img.pixels.iter().filter(|p| p.a() > 0).count();
+            assert!(visible > 24, "material icon {icon:?} produced too few visible pixels ({visible})");
+        }
+    }
+
+    #[test]
+    fn maps_common_files_and_folders_to_expected_material_icons() {
+        assert_eq!(file_icon_for_path("scripts/preprocess.py"), FileIcon::Python);
+        assert_eq!(file_icon_for_path("src/main.rs"), FileIcon::Rust);
+        assert_eq!(file_icon_for_path("docs/03_Cover_Letter.docx"), FileIcon::Word);
+        assert_eq!(file_icon_for_path("metrics.csv"), FileIcon::Table);
+        assert_eq!(file_icon_for_path("scripts/lab_notes.md"), FileIcon::Markdown);
+        assert_eq!(file_icon_for_path("raw_images/fundus_001.png"), FileIcon::Image);
+        assert_eq!(file_icon_for_path("checkpoints/unet_ep40.safetensors"), FileIcon::Database);
+        assert_eq!(folder_icon_for_name("raw_images/", true), FileIcon::FolderImagesOpen);
+        assert_eq!(folder_icon_for_name("checkpoints/", false), FileIcon::FolderDatabase);
+        assert_eq!(folder_icon_for_name("scripts/", true), FileIcon::FolderScriptsOpen);
+        assert_eq!(folder_icon_for_name("docs/", false), FileIcon::FolderDocs);
+    }
+}

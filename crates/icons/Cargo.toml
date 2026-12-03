@@ -1,0 +1,17 @@
+[package]
+name = "craft-icons"
+description = "Shared Lucide UI iconography (lucide-icons) and colorful VS Code Material file/folder SVG renderer for Craft apps"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+egui = { workspace = true }
+lucide-icons = { workspace = true }
+resvg = { workspace = true }
+tiny-skia = { workspace = true }
