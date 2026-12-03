@@ -395,6 +395,81 @@ pub fn folder_icon_for_name(name: &str, open: bool) -> FileIcon {
     if open { pair.1 } else { pair.0 }
 }
 
+impl FileIcon {
+    /// Returns `true` for folder icons, which receive a calmer muted slate-mineral tint so
+    /// files inside the tree remain the primary visual focus.
+    #[must_use]
+    pub const fn is_folder(self) -> bool {
+        matches!(
+            self,
+            Self::FolderBase
+                | Self::FolderBaseOpen
+                | Self::FolderSrc
+                | Self::FolderSrcOpen
+                | Self::FolderDocs
+                | Self::FolderDocsOpen
+                | Self::FolderImages
+                | Self::FolderImagesOpen
+                | Self::FolderScripts
+                | Self::FolderScriptsOpen
+                | Self::FolderConfig
+                | Self::FolderConfigOpen
+                | Self::FolderTest
+                | Self::FolderTestOpen
+                | Self::FolderDatabase
+                | Self::FolderDatabaseOpen
+                | Self::FolderResource
+                | Self::FolderResourceOpen
+                | Self::FolderApp
+                | Self::FolderAppOpen
+        )
+    }
+}
+
+fn harmonize_mineral_rgb(r: u8, g: u8, b: u8, is_folder: bool) -> [u8; 3] {
+    let rf = f32::from(r) / 255.0;
+    let gf = f32::from(g) / 255.0;
+    let bf = f32::from(b) / 255.0;
+    let max = rf.max(gf).max(bf);
+    let min = rf.min(gf).min(bf);
+    let delta = max - min;
+    let l = (max + min) * 0.5;
+    // Preserve pure neutral white/gray/black glyph strokes and inner letterforms untouched.
+    if delta < 0.06 || l > 0.88 || l < 0.12 {
+        return [r, g, b];
+    }
+
+    let s = delta / (1.0 - (2.0 * l - 1.0).abs()).max(1e-5);
+    let h = if (max - rf).abs() < 1e-6 {
+        ((gf - bf) / delta).rem_euclid(6.0)
+    } else if (max - gf).abs() < 1e-6 {
+        (bf - rf) / delta + 2.0
+    } else {
+        (rf - gf) / delta + 4.0
+    };
+
+    // Pull harsh Material candy chroma into a refined mineral & ink palette while keeping iconic hue identity.
+    let (s_new, l_new) = if is_folder {
+        ((s * 0.32).min(0.28), (0.51 + (l - 0.50) * 0.58).clamp(0.22, 0.80))
+    } else {
+        ((s * 0.56).min(0.50), (0.49 + (l - 0.50) * 0.70).clamp(0.20, 0.82))
+    };
+
+    let c = (1.0 - (2.0 * l_new - 1.0).abs()) * s_new;
+    let x = c * (1.0 - (h.rem_euclid(2.0) - 1.0).abs());
+    let m = l_new - c * 0.5;
+    let (r1, g1, b1) = match h as u32 {
+        0 => (c, x, 0.0),
+        1 => (x, c, 0.0),
+        2 => (0.0, c, x),
+        3 => (0.0, x, c),
+        4 => (x, 0.0, c),
+        _ => (c, 0.0, x),
+    };
+    let to_u8 = |v: f32| -> u8 { ((v + m) * 255.0).round().clamp(0.0, 255.0) as u8 };
+    [to_u8(r1), to_u8(g1), to_u8(b1)]
+}
+
 #[derive(Clone, Default)]
 struct MaterialTextureCache {
     entries: Arc<Mutex<HashMap<(FileIcon, u32), TextureHandle>>>,
@@ -408,20 +483,22 @@ fn rasterize_material_svg(icon: FileIcon, px: u32) -> Option<ColorImage> {
     let sy = px as f32 / sz.height().max(1.0);
     resvg::render(&tree, Transform::from_scale(sx, sy), &mut pixmap.as_mut());
 
-    // Unpremultiply RGBA so egui renders exact full-color Material pigments cleanly.
+    // Unpremultiply RGBA and harmonize Material pigments into the studio mineral & ink palette.
+    let is_folder = icon.is_folder();
     let mut rgba = Vec::with_capacity(pixmap.data().len());
     for &[r, g, b, a] in pixmap.data().as_chunks::<4>().0 {
         if a == 0 {
             rgba.extend_from_slice(&[0, 0, 0, 0]);
-        } else if a == 255 {
-            rgba.extend_from_slice(&[r, g, b, 255]);
         } else {
-            let af = f32::from(a) / 255.0;
-            let unpremul = |c: u8| -> u8 { (f32::from(c) / af).round().clamp(0.0, 255.0) as u8 };
-            rgba.push(unpremul(r));
-            rgba.push(unpremul(g));
-            rgba.push(unpremul(b));
-            rgba.push(a);
+            let (ur, ug, ub) = if a == 255 {
+                (r, g, b)
+            } else {
+                let af = f32::from(a) / 255.0;
+                let unpremul = |c: u8| -> u8 { (f32::from(c) / af).round().clamp(0.0, 255.0) as u8 };
+                (unpremul(r), unpremul(g), unpremul(b))
+            };
+            let [hr, hg, hb] = harmonize_mineral_rgb(ur, ug, ub, is_folder);
+            rgba.extend_from_slice(&[hr, hg, hb, a]);
         }
     }
     let dim = usize::try_from(px).ok()?;
