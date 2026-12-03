@@ -15,6 +15,7 @@ use craft_math::math::MNode;
 
 use crate::doc_diff::{WordVisualDiff, compute_word_visual_diff};
 use crate::image_diff::RgbaBitmap;
+use crate::office_diff::{PptxVisualDiff, SheetVisualDiff, compute_pptx_visual_diff, compute_sheet_visual_diff};
 use crate::pptx_extract::parse_pptx_rich;
 use crate::rich_doc::{ChartModel, RichInline, RichSpan, RichTable, SlideElement, TextAlign, VectorGraphic};
 use crate::text_diff::{TextDiffModel, compute_text_diff_with_meta, decode_text_bytes};
@@ -149,6 +150,8 @@ pub enum WordBlock {
 pub struct SpreadsheetSheet {
     pub name: String,
     pub rows: Vec<Vec<String>>,
+    /// Parallel dense grid of cell formulas (e.g. `=AVERAGE(RawData!B2:B20)`), empty when a cell has no formula.
+    pub formulas: Vec<Vec<String>>,
     pub total_rows: usize,
     pub total_cols: usize,
     pub truncated: bool,
@@ -219,6 +222,16 @@ pub struct DocumentModel {
     pub plain_text: String,
     pub text_diff: Option<TextDiffModel>,
     pub word_visual_diff: Option<Box<WordVisualDiff>>,
+    pub pptx_visual_diff: Option<Box<PptxVisualDiff>>,
+    pub sheet_visual_diff: Option<Box<SheetVisualDiff>>,
+}
+
+#[derive(Default)]
+struct ComputedDocDiffs {
+    text_diff: Option<TextDiffModel>,
+    word_visual_diff: Option<WordVisualDiff>,
+    pptx_visual_diff: Option<PptxVisualDiff>,
+    sheet_visual_diff: Option<SheetVisualDiff>,
 }
 
 /// Attempts to parse `new_file` (or `old_file` if deleted) into a read-only [`DocumentModel`].
@@ -250,7 +263,7 @@ pub fn inspect_document_pair(repo_path: &str, old_file: Option<&Path>, new_file:
         *baseline_raw_pdf = base_raw;
     }
 
-    let (text_diff, word_visual_diff) = compute_optional_doc_diffs(repo_path, kind, old_file, new_file, &content, &plain_text, encoding_label);
+    let diffs = compute_optional_doc_diffs(repo_path, kind, old_file, new_file, &content, &plain_text, encoding_label);
 
     Ok(DocumentModel {
         kind,
@@ -260,8 +273,10 @@ pub fn inspect_document_pair(repo_path: &str, old_file: Option<&Path>, new_file:
         encoding_label,
         content,
         plain_text,
-        text_diff,
-        word_visual_diff: word_visual_diff.map(Box::new),
+        text_diff: diffs.text_diff,
+        word_visual_diff: diffs.word_visual_diff.map(Box::new),
+        pptx_visual_diff: diffs.pptx_visual_diff.map(Box::new),
+        sheet_visual_diff: diffs.sheet_visual_diff.map(Box::new),
     })
 }
 
@@ -273,9 +288,9 @@ fn compute_optional_doc_diffs(
     new_content: &DocumentContent,
     new_plain_text: &str,
     encoding_label: &'static str,
-) -> (Option<TextDiffModel>, Option<WordVisualDiff>) {
+) -> ComputedDocDiffs {
     if kind == DocumentKind::Pdf {
-        return (None, None);
+        return ComputedDocDiffs::default();
     }
     if kind == DocumentKind::Markdown {
         let old_text = old_file.and_then(|p| std::fs::read(p).ok()).map(|b| decode_text_bytes(&b).0).unwrap_or_default();
@@ -292,35 +307,42 @@ fn compute_optional_doc_diffs(
         } else {
             None
         };
-        return (td, vd);
+        return ComputedDocDiffs { text_diff: td, word_visual_diff: vd, ..Default::default() };
     }
     let (Some(old_path), Some(_new_path)) = (old_file, new_file) else {
-        return (None, None);
+        return ComputedDocDiffs::default();
     };
     if std::fs::metadata(old_path).ok().is_none_or(|m| m.len() > MAX_DOCUMENT_PREVIEW_BYTES) {
-        return (None, None);
+        return ComputedDocDiffs::default();
     }
     let Ok(old_bytes) = std::fs::read(old_path) else {
-        return (None, None);
+        return ComputedDocDiffs::default();
     };
     let Ok((old_content, old_plain, _)) = parse_document_for_path(repo_path, kind, &old_bytes) else {
-        return (None, None);
+        return ComputedDocDiffs::default();
     };
 
-    let vd = if let (DocumentContent::Word { blocks: old_blocks, .. }, DocumentContent::Word { blocks: new_blocks, .. }) = (&old_content, new_content)
-    {
-        let computed = compute_word_visual_diff(old_blocks, new_blocks);
-        computed.has_changes().then_some(computed)
-    } else {
-        None
-    };
+    let mut out = ComputedDocDiffs::default();
+    match (&old_content, new_content) {
+        (DocumentContent::Word { blocks: old_blocks, .. }, DocumentContent::Word { blocks: new_blocks, .. }) => {
+            let computed = compute_word_visual_diff(old_blocks, new_blocks);
+            out.word_visual_diff = computed.has_changes().then_some(computed);
+        }
+        (DocumentContent::Presentation { slides: old_slides, .. }, DocumentContent::Presentation { slides: new_slides, .. }) => {
+            let computed = compute_pptx_visual_diff(old_slides, new_slides);
+            out.pptx_visual_diff = computed.has_changes().then_some(computed);
+        }
+        (DocumentContent::Spreadsheet { sheets: old_sheets }, DocumentContent::Spreadsheet { sheets: new_sheets }) => {
+            let computed = compute_sheet_visual_diff(old_sheets, new_sheets);
+            out.sheet_visual_diff = computed.has_changes().then_some(computed);
+        }
+        _ => {}
+    }
 
-    let td = if old_plain != new_plain_text {
-        Some(compute_text_diff_with_meta(&old_plain, new_plain_text, "UTF-8", "Plain Text".to_owned(), false))
-    } else {
-        None
-    };
-    (td, vd)
+    if old_plain != new_plain_text {
+        out.text_diff = Some(compute_text_diff_with_meta(&old_plain, new_plain_text, "UTF-8", "Plain Text".to_owned(), false));
+    }
+    out
 }
 
 /// Parses raw bytes of a supported document into structured read-only content plus plain text.
@@ -642,6 +664,7 @@ fn read_xlsx_sheet(
     date_1904: bool,
 ) -> SpreadsheetSheet {
     let mut rows: Vec<Vec<String>> = Vec::new();
+    let mut formulas: Vec<Vec<String>> = Vec::new();
     let mut max_col = 0usize;
     let mut total_rows = 0usize;
     let mut truncated = false;
@@ -653,6 +676,7 @@ fn read_xlsx_sheet(
             return Ok(());
         }
         let mut dense = Vec::new();
+        let mut dense_f = Vec::new();
         for cell in &row.cells {
             let col = cell.at.col as usize;
             if col >= MAX_SHEET_COLS {
@@ -660,18 +684,26 @@ fn read_xlsx_sheet(
                 continue;
             }
             let val = format_sheet_value(&cell.value.resolve(strings, date_1904));
-            if !val.is_empty() {
+            let f_text = cell.formula.as_ref().map(|f| normalize_formula_text(&f.text)).unwrap_or_default();
+            if !val.is_empty() || !f_text.is_empty() {
                 if dense.len() <= col {
                     dense.resize(col + 1, String::new());
+                }
+                if dense_f.len() <= col {
+                    dense_f.resize(col + 1, String::new());
                 }
                 if let Some(slot) = dense.get_mut(col) {
                     *slot = val;
                 }
+                if let Some(slot) = dense_f.get_mut(col) {
+                    *slot = f_text;
+                }
                 max_col = max_col.max(col + 1);
             }
         }
-        if !dense.is_empty() {
+        if !dense.is_empty() || !dense_f.is_empty() {
             rows.push(dense);
+            formulas.push(dense_f);
         }
         Ok(())
     });
@@ -681,8 +713,24 @@ fn read_xlsx_sheet(
             r.resize(max_col, String::new());
         }
     }
+    for f in &mut formulas {
+        if f.len() < max_col {
+            f.resize(max_col, String::new());
+        }
+    }
 
-    SpreadsheetSheet { name: entry.name.clone(), rows, total_rows, total_cols: max_col, truncated }
+    SpreadsheetSheet { name: entry.name.clone(), rows, formulas, total_rows, total_cols: max_col, truncated }
+}
+
+fn normalize_formula_text(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        String::new()
+    } else if trimmed.starts_with('=') {
+        trimmed.to_owned()
+    } else {
+        format!("={trimmed}")
+    }
 }
 
 fn format_sheet_value(v: &craft_sheet::Value) -> String {
@@ -735,7 +783,7 @@ fn dense_grid_from_cell_map(name: String, cells: &BTreeMap<craft_sheet::CellRef,
         }
     }
 
-    SpreadsheetSheet { name, rows, total_rows: max_row, total_cols: max_col, truncated }
+    SpreadsheetSheet { name, rows, formulas: Vec::new(), total_rows: max_row, total_cols: max_col, truncated }
 }
 
 fn parse_xls(bytes: &[u8]) -> Result<(DocumentContent, String), String> {

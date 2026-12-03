@@ -7,21 +7,26 @@
 pub mod chart_render;
 pub mod math_render;
 pub mod pdf_render;
+pub mod sheet_diff_render;
+pub mod slide_diff_render;
 pub mod slide_render;
 pub mod word_diff_render;
 pub mod word_render;
 
 use std::collections::BTreeMap;
 
-use craft_preview::{DocumentContent, RgbaBitmap, SpreadsheetSheet};
+use craft_preview::{ChangeCategory, DocumentContent, RgbaBitmap, SpreadsheetSheet, format_bytes};
 use craft_syntax::{HighlightRole, LineHighlighter};
 use egui::text::LayoutJob;
 use egui::{
-    Color32, ColorImage, CornerRadius, FontId, Frame, Margin, Pos2, RichText, Sense, Stroke, TextFormat, TextureHandle, TextureOptions, Ui, Vec2,
+    Color32, ColorImage, CornerRadius, FontId, Frame, Margin, Pos2, Rect, RichText, Sense, Stroke, TextFormat, TextureHandle, TextureOptions, Ui,
+    Vec2,
 };
 
 pub use crate::pdf_render::PdfCompareMode;
-pub use crate::word_diff_render::show_word_visual_diff;
+pub use crate::sheet_diff_render::show_sheet_visual_diff;
+pub use crate::slide_diff_render::show_pptx_visual_diff;
+pub use crate::word_diff_render::{DiffPaneMeta, show_word_visual_diff, show_word_visual_diff_with_meta};
 
 /// Theme palette tokens supplied by the host Craft application.
 #[derive(Clone, Copy, Debug)]
@@ -67,6 +72,16 @@ pub struct PreviewLabels<'a> {
     pub diff_tables: &'a str,
     pub diff_figures: &'a str,
     pub diff_paragraphs: &'a str,
+    pub diff_slides: &'a str,
+    pub diff_values: &'a str,
+    pub diff_formulas: &'a str,
+    pub values_mode: &'a str,
+    pub formulas_mode: &'a str,
+    pub element_changes_title: &'a str,
+    pub formula_changes_title: &'a str,
+    pub old_formula: &'a str,
+    pub new_formula: &'a str,
+    pub change_badge_prefix: &'a str,
 }
 
 impl Default for PreviewLabels<'static> {
@@ -87,6 +102,16 @@ impl Default for PreviewLabels<'static> {
             diff_tables: "tables",
             diff_figures: "figures",
             diff_paragraphs: "paragraphs",
+            diff_slides: "slides",
+            diff_values: "values",
+            diff_formulas: "formulas",
+            values_mode: "Values",
+            formulas_mode: "fx Formulas",
+            element_changes_title: "Element-Level Semantic Diff",
+            formula_changes_title: "Formula Diff Inspector",
+            old_formula: "Old Formula",
+            new_formula: "New Formula",
+            change_badge_prefix: "Change",
         }
     }
 }
@@ -101,6 +126,8 @@ pub struct PreviewViewState {
     pub pdf_compare_mode: PdfCompareMode,
     pub pdf_swipe_ratio: f32,
     pub diff_only_changes: bool,
+    pub diff_category_filter: Option<ChangeCategory>,
+    pub sheet_show_formulas: bool,
     pub active_diff_change: usize,
     pub scroll_to_diff_row: Option<usize>,
     pub(crate) pdf_tex_key: String,
@@ -121,6 +148,8 @@ impl Default for PreviewViewState {
             pdf_compare_mode: PdfCompareMode::Working,
             pdf_swipe_ratio: 0.5,
             diff_only_changes: false,
+            diff_category_filter: None,
+            sheet_show_formulas: false,
             active_diff_change: 0,
             scroll_to_diff_row: None,
             pdf_tex_key: String::new(),
@@ -199,6 +228,9 @@ pub fn show_document_content(
         state.active_pdf_page = 0;
         state.pdf_zoom = 1.0;
         state.pdf_compare_mode = PdfCompareMode::Working;
+        state.diff_category_filter = None;
+        state.sheet_show_formulas = false;
+        state.active_diff_change = 0;
         state.embedded_textures.clear();
     }
 
@@ -310,6 +342,67 @@ pub(crate) fn nav_chip(ui: &mut Ui, label: &str, theme: &PreviewTheme) -> bool {
     let g = p.layout_no_wrap(label.to_owned(), FontId::proportional(11.5), theme.text);
     p.galley(Pos2::new((r.center().x - g.size().x * 0.5).round(), (r.center().y - g.size().y * 0.5).round()), g, theme.text);
     resp.clicked()
+}
+
+/// FigCraft v4 unified segmented stepper pill (`‹ | 1 / 4 | ›`). Returns `-1` (prev), `+1` (next), or `0`.
+pub(crate) fn segmented_stepper(ui: &mut Ui, current_1based: usize, total: usize, theme: &PreviewTheme) -> i32 {
+    let label = format!("{current_1based} / {total}");
+    let g = ui.painter().layout_no_wrap(label, FontId::monospace(11.0), theme.text);
+    let mid_w = (g.size().x + 16.0).max(40.0);
+    let btn_w = 24.0;
+    let total_w = btn_w * 2.0 + mid_w;
+    let (r, resp) = ui.allocate_exact_size(Vec2::new(total_w, 24.0), Sense::click());
+    let p = ui.painter();
+
+    let left_r = Rect::from_min_size(r.min, Vec2::new(btn_w, 24.0));
+    let mid_r = Rect::from_min_size(Pos2::new(r.min.x + btn_w, r.min.y), Vec2::new(mid_w, 24.0));
+    let right_r = Rect::from_min_size(Pos2::new(mid_r.max.x, r.min.y), Vec2::new(btn_w, 24.0));
+
+    p.rect_filled(r, CornerRadius::same(6), theme.card_bg);
+    if let Some(pos) = resp.hover_pos() {
+        if left_r.contains(pos) {
+            p.rect_filled(left_r, CornerRadius { nw: 6, sw: 6, ne: 0, se: 0 }, theme.hover_bg);
+        } else if right_r.contains(pos) {
+            p.rect_filled(right_r, CornerRadius { nw: 0, sw: 0, ne: 6, se: 6 }, theme.hover_bg);
+        }
+    }
+    p.line_segment([Pos2::new(left_r.max.x, r.min.y + 3.0), Pos2::new(left_r.max.x, r.max.y - 3.0)], Stroke::new(1.0, theme.divider));
+    p.line_segment([Pos2::new(right_r.min.x, r.min.y + 3.0), Pos2::new(right_r.min.x, r.max.y - 3.0)], Stroke::new(1.0, theme.divider));
+    p.rect_stroke(r, CornerRadius::same(6), Stroke::new(1.0, theme.border), egui::StrokeKind::Inside);
+
+    let lg = p.layout_no_wrap("‹".to_owned(), FontId::proportional(14.0), theme.text_sec);
+    p.galley(Pos2::new((left_r.center().x - lg.size().x * 0.5).round(), (left_r.center().y - lg.size().y * 0.5 - 1.0).round()), lg, theme.text_sec);
+    p.galley(Pos2::new((mid_r.center().x - g.size().x * 0.5).round(), (mid_r.center().y - g.size().y * 0.5).round()), g, theme.text);
+    let rg = p.layout_no_wrap("›".to_owned(), FontId::proportional(14.0), theme.text_sec);
+    p.galley(Pos2::new((right_r.center().x - rg.size().x * 0.5).round(), (right_r.center().y - rg.size().y * 0.5 - 1.0).round()), rg, theme.text_sec);
+
+    if resp.clicked()
+        && let Some(pos) = resp.interact_pointer_pos()
+    {
+        if left_r.contains(pos) {
+            return -1;
+        }
+        if right_r.contains(pos) {
+            return 1;
+        }
+    }
+    0
+}
+
+/// Formats Baseline & Working pane right-aligned file size metadata with signed delta (e.g. `7.8 KB` vs `8.9 KB (+1.1 KB)`).
+pub(crate) fn format_pane_size_meta(old_size: Option<u64>, new_size: Option<u64>) -> (String, String, Option<i64>) {
+    let left = old_size.map(format_bytes).unwrap_or_default();
+    let delta = match (old_size, new_size) {
+        (Some(o), Some(n)) => Some(n as i64 - o as i64),
+        _ => None,
+    };
+    let right = match (new_size, delta) {
+        (Some(n), Some(d)) if d > 0 => format!("{} (+{})", format_bytes(n), format_bytes(d as u64)),
+        (Some(n), Some(d)) if d < 0 => format!("{} (−{})", format_bytes(n), format_bytes(d.unsigned_abs())),
+        (Some(n), _) => format_bytes(n),
+        (None, _) => String::new(),
+    };
+    (left, right, delta)
 }
 
 pub(crate) fn upload_bitmap(ctx: &egui::Context, name: &str, bmp: &RgbaBitmap) -> TextureHandle {

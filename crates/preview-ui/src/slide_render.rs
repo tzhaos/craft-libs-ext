@@ -1,11 +1,21 @@
 //! 16:9 visual PowerPoint slide canvas renderer with slide strip navigation,
 //! positioned shapes, styled text, embedded images, tables, live vector charts, and speaker notes.
 
-use craft_preview::{PresentationSlide, SlideElement, SlideParagraph, TextAlign};
+use std::collections::BTreeMap;
+
+use craft_preview::{ChartVisualDiff, ElementDiffStatus, PresentationSlide, SlideElement, SlideParagraph, TextAlign};
 use egui::{Color32, CornerRadius, FontId, Frame, Margin, Pos2, Rect, RichText, Sense, Stroke, Ui, Vec2};
 
-use crate::chart_render::paint_chart_in_rect;
+use crate::chart_render::{ChartDiffOverlay, paint_chart_in_rect_with_diff};
 use crate::{PreviewLabels, PreviewTheme, PreviewViewState};
+
+/// Optional per-element visual diff overlay for side-by-side 16:9 slide comparison.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct SlideCanvasDiff<'a> {
+    pub elem_status: &'a [ElementDiffStatus],
+    pub chart_diffs: &'a BTreeMap<usize, ChartVisualDiff>,
+    pub is_new_side: bool,
+}
 
 /// Renders a presentation deck with a top slide selector strip and a proportional 16:9 slide stage.
 #[allow(clippy::too_many_arguments)]
@@ -104,6 +114,18 @@ pub fn show_presentation_reader(
 }
 
 fn paint_slide_canvas(ui: &Ui, slide: &PresentationSlide, rect: Rect, hover: Option<Pos2>, state: &mut PreviewViewState, theme: &PreviewTheme) {
+    paint_slide_canvas_with_diff(ui, slide, rect, hover, state, theme, None);
+}
+
+pub(crate) fn paint_slide_canvas_with_diff(
+    ui: &Ui,
+    slide: &PresentationSlide,
+    rect: Rect,
+    hover: Option<Pos2>,
+    state: &mut PreviewViewState,
+    theme: &PreviewTheme,
+    diff: Option<SlideCanvasDiff<'_>>,
+) {
     let p = ui.painter();
     let slide_bg = slide.background.map_or(Color32::WHITE, |[r, g, b]| Color32::from_rgb(r, g, b));
     let bg_is_dark = (0.299 * f32::from(slide_bg.r()) + 0.587 * f32::from(slide_bg.g()) + 0.114 * f32::from(slide_bg.b())) < 110.0;
@@ -114,7 +136,7 @@ fn paint_slide_canvas(ui: &Ui, slide: &PresentationSlide, rect: Rect, hover: Opt
     let sy = rect.height() / slide.height_pt.max(1.0);
 
     for (e_idx, elem) in slide.elements.iter().enumerate() {
-        match elem {
+        let elem_rect = match elem {
             SlideElement::Shape { rect: r, fill, stroke, stroke_width, rounded, paragraphs } => {
                 let sr = map_slide_rect(rect.min, *r, sx, sy);
                 let cr = if *rounded { CornerRadius::same(8) } else { CornerRadius::same(2) };
@@ -125,25 +147,54 @@ fn paint_slide_canvas(ui: &Ui, slide: &PresentationSlide, rect: Rect, hover: Opt
                     p.rect_stroke(sr, cr, Stroke::new((*stroke_width * sx).max(0.9), Color32::from_rgb(*r0, *g0, *b0)), egui::StrokeKind::Inside);
                 }
                 paint_slide_paragraphs(ui, sr, paragraphs, sx, default_ink);
+                sr
             }
             SlideElement::Image { rect: r, bitmap } => {
                 let sr = map_slide_rect(rect.min, *r, sx, sy);
                 let key = format!("pptx_s{}_img{}_{}x{}", slide.index, e_idx, bitmap.width, bitmap.height);
                 let tex = state.cached_texture(ui.ctx(), &key, bitmap);
                 p.image(tex.id(), sr, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
+                sr
             }
             SlideElement::Chart { rect: r, chart } => {
                 let sr = map_slide_rect(rect.min, *r, sx, sy);
-                paint_chart_in_rect(ui, chart, sr, hover, theme);
+                let chart_overlay =
+                    diff.and_then(|d| d.chart_diffs.get(&e_idx).map(|cd| ChartDiffOverlay { deltas: &cd.deltas, is_new_side: d.is_new_side }));
+                paint_chart_in_rect_with_diff(ui, chart, sr, hover, theme, chart_overlay);
+                sr
             }
             SlideElement::Table { rect: r, table } => {
                 let sr = map_slide_rect(rect.min, *r, sx, sy);
                 paint_slide_table(ui, sr, table, default_ink, theme);
+                sr
             }
+        };
+
+        if let Some(d) = diff
+            && let Some(&status) = d.elem_status.get(e_idx)
+            && status != ElementDiffStatus::Unchanged
+        {
+            paint_slide_element_diff_outline(p, elem_rect, status, d.is_new_side);
         }
     }
 
     p.rect_stroke(rect, CornerRadius::same(6), Stroke::new(1.0, theme.border), egui::StrokeKind::Inside);
+}
+
+fn paint_slide_element_diff_outline(p: &egui::Painter, r: Rect, status: ElementDiffStatus, is_new_side: bool) {
+    let (stroke_col, badge_bg, badge_txt) = match (status, is_new_side) {
+        (ElementDiffStatus::Added, _) => (Color32::from_rgb(0x16, 0xA3, 0x4A), Color32::from_rgb(0x16, 0xA3, 0x4A), "+"),
+        (ElementDiffStatus::Removed, _) => (Color32::from_rgb(0xDC, 0x26, 0x26), Color32::from_rgb(0xDC, 0x26, 0x26), "−"),
+        (ElementDiffStatus::Modified, true) => (Color32::from_rgb(0x16, 0xA3, 0x4A), Color32::from_rgb(0x16, 0xA3, 0x4A), "~"),
+        (ElementDiffStatus::Modified, false) => (Color32::from_rgb(0xDC, 0x26, 0x26), Color32::from_rgb(0xDC, 0x26, 0x26), "~"),
+        (ElementDiffStatus::Unchanged, _) => return,
+    };
+    let expanded = r.expand(1.5);
+    p.rect_stroke(expanded, CornerRadius::same(4), Stroke::new(1.8, stroke_col), egui::StrokeKind::Outside);
+    let badge_r = Rect::from_min_size(Pos2::new(expanded.max.x - 16.0, expanded.min.y - 7.0), Vec2::new(16.0, 14.0));
+    p.rect_filled(badge_r, CornerRadius::same(4), badge_bg);
+    let g = p.layout_no_wrap(badge_txt.to_owned(), FontId::monospace(9.5), Color32::WHITE);
+    p.galley(Pos2::new(badge_r.center().x - g.size().x * 0.5, badge_r.center().y - g.size().y * 0.5), g, Color32::WHITE);
 }
 
 fn map_slide_rect(origin: Pos2, r: [f32; 4], sx: f32, sy: f32) -> Rect {

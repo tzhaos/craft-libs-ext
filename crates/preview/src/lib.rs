@@ -9,6 +9,7 @@ pub mod doc_diff;
 pub mod document;
 pub mod image_diff;
 pub mod media_decode;
+pub mod office_diff;
 pub mod pptx_extract;
 pub mod rich_doc;
 pub mod text_diff;
@@ -29,6 +30,10 @@ pub use crate::document::{
 pub use crate::image_diff::{
     DecodedImage, ImageDiffMetrics, ImageDiffMode, ImageDiffModel, RgbaBitmap, build_image_diff, build_image_diff_with_meta, decode_image_bytes,
     is_image_path, load_preview_bitmap, load_preview_with_meta, load_thumbnail_bitmap,
+};
+pub use crate::office_diff::{
+    ElementDiffStatus, FormulaDiffEntry, PptxVisualDiff, SheetDiffCell, SheetDiffRow, SheetTabDiff, SheetVisualDiff, SlideElementChange,
+    SlideVisualDiff, compute_pptx_visual_diff, compute_sheet_visual_diff,
 };
 pub use crate::rich_doc::{
     ChartKind, ChartModel, ChartSeriesData, RichInline, RichSpan, RichTable, RichTableCell, SlideElement, SlideParagraph, TextAlign, VectorGraphic,

@@ -5,17 +5,37 @@
 //! highlights, AST-level 2D math symbol highlights, OOXML chart `+Δ` badges, cell-level
 //! academic table diffs, and diagonal hatched alignment spacers.
 
-use craft_preview::{AlignedBlockDiff, BlockDiffDetail, ChartVisualDiff, DiffWordSpan, WordBlock, WordVisualDiff};
+use craft_preview::{AlignedBlockDiff, BlockDiffDetail, ChangeCategory, ChartVisualDiff, DiffWordSpan, WordBlock, WordVisualDiff};
 use egui::text::LayoutJob;
 use egui::{Color32, CornerRadius, FontId, Frame, Margin, Pos2, Rect, RichText, Sense, Stroke, TextFormat, Ui, Vec2};
 
 use crate::chart_render::{ChartDiffOverlay, show_chart_with_diff};
 use crate::math_render::{annotate_math_diff_nodes, show_display_equation};
 use crate::word_render::{TableDiffOverlay, show_rich_table_with_diff, show_word_block};
-use crate::{PreviewLabels, PreviewTheme, PreviewViewState, nav_chip};
+use crate::{PreviewLabels, PreviewTheme, PreviewViewState, format_pane_size_meta, segmented_stepper};
+
+/// Optional Baseline / Working file size metadata shown in dual-pane visual diff headers.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct DiffPaneMeta {
+    pub old_size: Option<u64>,
+    pub new_size: Option<u64>,
+}
 
 /// Renders a synchronized dual-pane visual structural diff with a top change navigation bar.
 pub fn show_word_visual_diff(ui: &mut Ui, diff: &WordVisualDiff, state: &mut PreviewViewState, theme: &PreviewTheme, labels: &PreviewLabels<'_>) {
+    show_word_visual_diff_with_meta(ui, diff, DiffPaneMeta::default(), state, theme, labels);
+}
+
+/// Renders a synchronized dual-pane visual structural diff with FigCraft v4 file-size pane headers,
+/// clickable category filter pills, unified segmented stepper, and subtle corner jump badge.
+pub fn show_word_visual_diff_with_meta(
+    ui: &mut Ui,
+    diff: &WordVisualDiff,
+    meta: DiffPaneMeta,
+    state: &mut PreviewViewState,
+    theme: &PreviewTheme,
+    labels: &PreviewLabels<'_>,
+) {
     if !diff.changes.is_empty() && state.active_diff_change >= diff.changes.len() {
         state.active_diff_change = 0;
     }
@@ -44,7 +64,7 @@ pub fn show_word_visual_diff(ui: &mut Ui, diff: &WordVisualDiff, state: &mut Pre
                             ui.set_width(sheet_w);
                             ui.spacing_mut().item_spacing.y = 0.0;
 
-                            show_pane_headers(ui, col_w, theme, labels);
+                            show_pane_headers(ui, col_w, meta, theme, labels);
                             show_aligned_rows(ui, diff, col_w, state, theme, labels);
                         });
                     });
@@ -58,6 +78,9 @@ pub fn show_word_visual_diff(ui: &mut Ui, diff: &WordVisualDiff, state: &mut Pre
 }
 
 fn show_change_summary_bar(ui: &mut Ui, diff: &WordVisualDiff, state: &mut PreviewViewState, theme: &PreviewTheme, labels: &PreviewLabels<'_>) {
+    let filtered_indices: Vec<usize> =
+        diff.changes.iter().enumerate().filter(|(_, c)| category_matches_filter(c.category, state.diff_category_filter)).map(|(i, _)| i).collect();
+
     Frame::new().fill(theme.sidebar_bg).inner_margin(Margin::symmetric(14, 6)).show(ui, |ui| {
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = Vec2::new(6.0, 4.0);
@@ -72,40 +95,40 @@ fn show_change_summary_bar(ui: &mut Ui, diff: &WordVisualDiff, state: &mut Previ
                 summary_chip(ui, &format!("−{}", diff.removed_count), del_fg(theme), del_bg(theme));
             }
 
-            let mut cats = Vec::new();
-            if diff.equation_changes > 0 {
-                cats.push(format!("{} {}", diff.equation_changes, labels.diff_equations));
-            }
-            if diff.chart_changes > 0 {
-                cats.push(format!("{} {}", diff.chart_changes, labels.diff_charts));
-            }
-            if diff.table_changes > 0 {
-                cats.push(format!("{} {}", diff.table_changes, labels.diff_tables));
-            }
-            if diff.image_changes > 0 {
-                cats.push(format!("{} {}", diff.image_changes, labels.diff_figures));
-            }
-            if diff.text_changes > 0 {
-                cats.push(format!("{} {}", diff.text_changes, labels.diff_paragraphs));
-            }
-            if !cats.is_empty() {
-                ui.add_space(4.0);
-                ui.label(RichText::new(cats.join(" · ")).size(11.0).color(theme.text_sec));
+            // FigCraft v4 clickable category filter pills
+            let cat_specs = [
+                (ChangeCategory::Equation, diff.equation_changes, labels.diff_equations),
+                (ChangeCategory::Chart, diff.chart_changes, labels.diff_charts),
+                (ChangeCategory::Table, diff.table_changes, labels.diff_tables),
+                (ChangeCategory::Image, diff.image_changes, labels.diff_figures),
+                (ChangeCategory::Paragraph, diff.text_changes, labels.diff_paragraphs),
+            ];
+            for (cat, count, name) in cat_specs {
+                if count > 0 {
+                    let active = state.diff_category_filter == Some(cat);
+                    if category_filter_pill(ui, &format!("{count} {name}"), active, theme) {
+                        state.diff_category_filter = if active { None } else { Some(cat) };
+                        if let Some((idx, ch)) =
+                            diff.changes.iter().enumerate().find(|(_, c)| category_matches_filter(c.category, state.diff_category_filter))
+                        {
+                            state.active_diff_change = idx;
+                            state.scroll_to_diff_row = Some(ch.row_index);
+                        }
+                    }
+                }
             }
 
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
-                if !diff.changes.is_empty() {
-                    if nav_chip(ui, ">", theme) {
-                        state.active_diff_change = (state.active_diff_change + 1) % diff.changes.len();
-                        state.scroll_to_diff_row = Some(diff.changes[state.active_diff_change].row_index);
-                    }
-                    ui.label(
-                        RichText::new(format!("{} / {}", state.active_diff_change + 1, diff.changes.len())).size(11.0).monospace().color(theme.text),
-                    );
-                    if nav_chip(ui, "<", theme) {
-                        state.active_diff_change = if state.active_diff_change == 0 { diff.changes.len() - 1 } else { state.active_diff_change - 1 };
-                        state.scroll_to_diff_row = Some(diff.changes[state.active_diff_change].row_index);
+                if !filtered_indices.is_empty() {
+                    let pos = filtered_indices.iter().position(|&i| i == state.active_diff_change).unwrap_or(0);
+                    let step = segmented_stepper(ui, pos + 1, filtered_indices.len(), theme);
+                    if step != 0 {
+                        let len = filtered_indices.len();
+                        let next_pos = if step > 0 { (pos + 1) % len } else { (pos + len - 1) % len };
+                        let target_idx = filtered_indices[next_pos];
+                        state.active_diff_change = target_idx;
+                        state.scroll_to_diff_row = Some(diff.changes[target_idx].row_index);
                     }
                 }
                 if toggle_pill(ui, labels.changes_only, state.diff_only_changes, theme) {
@@ -118,7 +141,15 @@ fn show_change_summary_bar(ui: &mut Ui, diff: &WordVisualDiff, state: &mut Previ
     ui.painter().rect_filled(div_r, 0.0, theme.divider);
 }
 
-fn show_pane_headers(ui: &mut Ui, col_w: f32, theme: &PreviewTheme, labels: &PreviewLabels<'_>) {
+fn category_matches_filter(cat: ChangeCategory, filter: Option<ChangeCategory>) -> bool {
+    match filter {
+        None => true,
+        Some(ChangeCategory::Paragraph) => matches!(cat, ChangeCategory::Paragraph | ChangeCategory::Heading | ChangeCategory::Other),
+        Some(f) => cat == f,
+    }
+}
+
+pub(crate) fn show_pane_headers(ui: &mut Ui, col_w: f32, meta: DiffPaneMeta, theme: &PreviewTheme, labels: &PreviewLabels<'_>) {
     let hdr_bg = theme.sidebar_bg;
     let total_w = col_w * 2.0 + 1.0;
     let (r, _) = ui.allocate_exact_size(Vec2::new(total_w, 28.0), Sense::hover());
@@ -129,23 +160,45 @@ fn show_pane_headers(ui: &mut Ui, col_w: f32, theme: &PreviewTheme, labels: &Pre
     p.line_segment([Pos2::new(mid_x, r.min.y), Pos2::new(mid_x, r.max.y)], Stroke::new(1.0, theme.divider));
     p.line_segment([r.left_bottom(), r.right_bottom()], Stroke::new(1.0, theme.divider));
 
-    // Left header dot + label
+    let (left_sz, right_sz, delta) = format_pane_size_meta(meta.old_size, meta.new_size);
+
+    // Left header dot + label + optional size
     p.circle_filled(Pos2::new(r.min.x + 16.0, r.center().y), 3.5, del_fg(theme));
     let lg = p.layout_no_wrap(labels.baseline_old.to_owned(), FontId::proportional(11.0), theme.text_sec);
     p.galley(Pos2::new(r.min.x + 26.0, r.center().y - lg.size().y * 0.5), lg, theme.text_sec);
+    if !left_sz.is_empty() {
+        let sg = p.layout_no_wrap(left_sz, FontId::monospace(10.0), theme.text_muted);
+        p.galley(Pos2::new(mid_x - sg.size().x - 14.0, r.center().y - sg.size().y * 0.5), sg, theme.text_muted);
+    }
 
-    // Right header dot + label
+    // Right header dot + label + optional size & delta
     p.circle_filled(Pos2::new(mid_x + 17.0, r.center().y), 3.5, add_fg(theme));
     let rg = p.layout_no_wrap(labels.working_new.to_owned(), FontId::proportional(11.0), theme.text_sec);
     p.galley(Pos2::new(mid_x + 27.0, r.center().y - rg.size().y * 0.5), rg, theme.text_sec);
+    if !right_sz.is_empty() {
+        let sz_col = match delta {
+            Some(d) if d > 0 => add_fg(theme),
+            Some(d) if d < 0 => del_fg(theme),
+            _ => theme.text_muted,
+        };
+        let sg = p.layout_no_wrap(right_sz, FontId::monospace(10.0), sz_col);
+        p.galley(Pos2::new(r.max.x - sg.size().x - 14.0, r.center().y - sg.size().y * 0.5), sg, sz_col);
+    }
 }
 
 fn show_aligned_rows(ui: &mut Ui, diff: &WordVisualDiff, col_w: f32, state: &mut PreviewViewState, theme: &PreviewTheme, labels: &PreviewLabels<'_>) {
     let active_row_idx = diff.changes.get(state.active_diff_change).map(|c| c.row_index);
+    let total_changes = diff.changes.len();
     let mut skipped_unchanged = 0usize;
 
     for (row_idx, row) in diff.rows.iter().enumerate() {
-        if state.diff_only_changes && matches!(row, AlignedBlockDiff::Unchanged(_)) {
+        let hidden = match row {
+            AlignedBlockDiff::Unchanged(_) => state.diff_only_changes || state.diff_category_filter.is_some(),
+            AlignedBlockDiff::Added { item, .. } | AlignedBlockDiff::Removed { item, .. } | AlignedBlockDiff::Modified { item, .. } => {
+                !category_matches_filter(item.category, state.diff_category_filter)
+            }
+        };
+        if hidden {
             skipped_unchanged += 1;
             continue;
         }
@@ -154,8 +207,12 @@ fn show_aligned_rows(ui: &mut Ui, diff: &WordVisualDiff, col_w: f32, state: &mut
             skipped_unchanged = 0;
         }
 
-        let is_focused = active_row_idx == Some(row_idx) && !matches!(row, AlignedBlockDiff::Unchanged(_));
-        let row_rect = show_single_aligned_row(ui, row_idx, row, col_w, is_focused, state, theme);
+        let focus_badge = if active_row_idx == Some(row_idx) && !matches!(row, AlignedBlockDiff::Unchanged(_)) {
+            Some(format!("{} {}/{}", labels.change_badge_prefix, state.active_diff_change + 1, total_changes))
+        } else {
+            None
+        };
+        let row_rect = show_single_aligned_row(ui, row_idx, row, col_w, focus_badge.as_deref(), state, theme);
 
         if state.scroll_to_diff_row == Some(row_idx) {
             ui.scroll_to_rect(row_rect, Some(egui::Align::Center));
@@ -184,6 +241,7 @@ fn show_collapsed_unchanged_bar(
     p.galley(Pos2::new(r.center().x - g.size().x * 0.5, r.center().y - g.size().y * 0.5), g, theme.text_muted);
     if resp.clicked() {
         state.diff_only_changes = false;
+        state.diff_category_filter = None;
     }
 }
 
@@ -192,7 +250,7 @@ fn show_single_aligned_row(
     row_idx: usize,
     row: &AlignedBlockDiff,
     col_w: f32,
-    is_focused: bool,
+    focus_badge: Option<&str>,
     state: &mut PreviewViewState,
     theme: &PreviewTheme,
 ) -> Rect {
@@ -292,8 +350,18 @@ fn show_single_aligned_row(
         .push(egui::Shape::line_segment([row_rect.left_bottom(), row_rect.right_bottom()], Stroke::new(1.0, theme.divider.gamma_multiply(0.55))));
     ui.painter().set(bg_layer_idx, egui::Shape::Vec(bg_shapes));
 
-    if is_focused {
-        ui.painter().rect_stroke(row_rect, 0.0, Stroke::new(1.5, theme.accent), egui::StrokeKind::Inside);
+    if let Some(badge) = focus_badge {
+        let p = ui.painter();
+        let accent_soft = theme.accent.gamma_multiply(0.35);
+        p.line_segment([row_rect.left_top(), row_rect.right_top()], Stroke::new(1.0, accent_soft));
+        p.line_segment([row_rect.left_bottom(), row_rect.right_bottom()], Stroke::new(1.0, accent_soft));
+
+        let g = p.layout_no_wrap(badge.to_owned(), FontId::proportional(9.5), Color32::WHITE);
+        let bw = g.size().x + 12.0;
+        let bh = 16.0;
+        let br = Rect::from_min_size(Pos2::new(row_rect.max.x - bw - 8.0, row_rect.min.y + 5.0), Vec2::new(bw, bh));
+        p.rect_filled(br, CornerRadius::same(4), theme.accent);
+        p.galley(Pos2::new((br.center().x - g.size().x * 0.5).round(), (br.center().y - g.size().y * 0.5).round()), g, Color32::WHITE);
     }
 
     row_rect
@@ -417,7 +485,7 @@ fn build_word_diff_job(spans: &[DiffWordSpan], font_size: f32, bold: bool, is_ne
     job
 }
 
-fn push_hatched_shapes(rect: Rect, theme: &PreviewTheme, out: &mut Vec<egui::Shape>) {
+pub(crate) fn push_hatched_shapes(rect: Rect, theme: &PreviewTheme, out: &mut Vec<egui::Shape>) {
     let fill = if theme.is_dark { Color32::from_rgba_unmultiplied(255, 255, 255, 6) } else { Color32::from_rgb(0xF8, 0xFA, 0xFC) };
     out.push(egui::Shape::rect_filled(rect, 0.0, fill));
     let line_col = if theme.is_dark { Color32::from_rgba_unmultiplied(255, 255, 255, 14) } else { Color32::from_rgb(0xE2, 0xE8, 0xF0) };
@@ -437,14 +505,29 @@ fn push_hatched_shapes(rect: Rect, theme: &PreviewTheme, out: &mut Vec<egui::Sha
     }
 }
 
-fn summary_chip(ui: &mut Ui, label: &str, fg: Color32, bg: Color32) {
+pub(crate) fn summary_chip(ui: &mut Ui, label: &str, fg: Color32, bg: Color32) {
     let g = ui.painter().layout_no_wrap(label.to_owned(), FontId::monospace(11.0), fg);
     let (r, _) = ui.allocate_exact_size(Vec2::new(g.size().x + 12.0, 22.0), Sense::hover());
     ui.painter().rect_filled(r, CornerRadius::same(5), bg);
     ui.painter().galley(Pos2::new(r.center().x - g.size().x * 0.5, r.center().y - g.size().y * 0.5), g, fg);
 }
 
-fn toggle_pill(ui: &mut Ui, label: &str, active: bool, theme: &PreviewTheme) -> bool {
+fn category_filter_pill(ui: &mut Ui, label: &str, active: bool, theme: &PreviewTheme) -> bool {
+    let fg = if active { Color32::WHITE } else { theme.text_sec };
+    let g = ui.painter().layout_no_wrap(label.to_owned(), FontId::proportional(11.0), fg);
+    let (r, resp) = ui.allocate_exact_size(Vec2::new(g.size().x + 14.0, 22.0), Sense::click());
+    let p = ui.painter();
+    if active {
+        p.rect_filled(r, CornerRadius::same(5), theme.accent);
+    } else {
+        p.rect_filled(r, CornerRadius::same(5), if resp.hovered() { theme.hover_bg } else { theme.card_bg });
+        p.rect_stroke(r, CornerRadius::same(5), Stroke::new(1.0, theme.border), egui::StrokeKind::Inside);
+    }
+    p.galley(Pos2::new((r.center().x - g.size().x * 0.5).round(), (r.center().y - g.size().y * 0.5).round()), g, fg);
+    resp.clicked()
+}
+
+pub(crate) fn toggle_pill(ui: &mut Ui, label: &str, active: bool, theme: &PreviewTheme) -> bool {
     let fg = if active { theme.text } else { theme.text_muted };
     let g = ui.painter().layout_no_wrap(label.to_owned(), FontId::proportional(11.0), fg);
     let (r, resp) = ui.allocate_exact_size(Vec2::new(g.size().x + 16.0, 24.0), Sense::click());
@@ -459,27 +542,27 @@ fn toggle_pill(ui: &mut Ui, label: &str, active: bool, theme: &PreviewTheme) -> 
     resp.clicked()
 }
 
-const fn add_fg(t: &PreviewTheme) -> Color32 {
+pub(crate) const fn add_fg(t: &PreviewTheme) -> Color32 {
     if t.is_dark { Color32::from_rgb(0x4A, 0xDE, 0x80) } else { Color32::from_rgb(0x15, 0x80, 0x3D) }
 }
-const fn add_bg(t: &PreviewTheme) -> Color32 {
+pub(crate) const fn add_bg(t: &PreviewTheme) -> Color32 {
     if t.is_dark { Color32::from_rgb(0x14, 0x45, 0x29) } else { Color32::from_rgb(0xDC, 0xFC, 0xE7) }
 }
-fn add_tint(t: &PreviewTheme) -> Color32 {
+pub(crate) fn add_tint(t: &PreviewTheme) -> Color32 {
     if t.is_dark { Color32::from_rgba_unmultiplied(34, 197, 94, 16) } else { Color32::from_rgb(0xF0, 0xFD, 0xF4) }
 }
-const fn del_fg(t: &PreviewTheme) -> Color32 {
+pub(crate) const fn del_fg(t: &PreviewTheme) -> Color32 {
     if t.is_dark { Color32::from_rgb(0xF8, 0x71, 0x71) } else { Color32::from_rgb(0xB9, 0x1C, 0x1C) }
 }
-const fn del_bg(t: &PreviewTheme) -> Color32 {
+pub(crate) const fn del_bg(t: &PreviewTheme) -> Color32 {
     if t.is_dark { Color32::from_rgb(0x4C, 0x1A, 0x1A) } else { Color32::from_rgb(0xFE, 0xE2, 0xE2) }
 }
-fn del_tint(t: &PreviewTheme) -> Color32 {
+pub(crate) fn del_tint(t: &PreviewTheme) -> Color32 {
     if t.is_dark { Color32::from_rgba_unmultiplied(239, 68, 68, 16) } else { Color32::from_rgb(0xFE, 0xF2, 0xF2) }
 }
-const fn mod_fg(t: &PreviewTheme) -> Color32 {
+pub(crate) const fn mod_fg(t: &PreviewTheme) -> Color32 {
     if t.is_dark { Color32::from_rgb(0xFB, 0xBF, 0x24) } else { Color32::from_rgb(0xB4, 0x53, 0x09) }
 }
-const fn mod_bg(t: &PreviewTheme) -> Color32 {
+pub(crate) const fn mod_bg(t: &PreviewTheme) -> Color32 {
     if t.is_dark { Color32::from_rgb(0x45, 0x2B, 0x0D) } else { Color32::from_rgb(0xFE, 0xF3, 0xC7) }
 }

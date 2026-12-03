@@ -599,6 +599,10 @@ fn compute_equation_diff(old_nodes: &[MNode], new_nodes: &[MNode], old_linear: &
     }
 }
 
+pub(crate) fn compute_chart_diff_public(old: &ChartModel, new: &ChartModel) -> ChartVisualDiff {
+    compute_chart_diff(old, new)
+}
+
 fn compute_chart_diff(old: &ChartModel, new: &ChartModel) -> ChartVisualDiff {
     let title_changed = old.title != new.title;
     let mut deltas = Vec::new();
