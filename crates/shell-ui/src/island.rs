@@ -13,14 +13,31 @@ pub const CRAFT_ISLAND_RADIUS: u8 = 8;
 /// Embedded per-island footer height (`26px`).
 pub const CRAFT_FOOTER_H: f32 = 26.0;
 
-/// Returns the canonical elevated floating island [`Frame`] (`bg = panel`, `1px border`, `radius = 8`).
+/// Returns the canonical elevated floating island [`Frame`] (`bg = panel`, `1px border`, `radius = 8`, `1px` inner inset
+/// so child washes never overwrite the rounded outer perimeter).
 pub fn island_frame(palette: &CraftPalette, outer_margin: Margin) -> Frame {
     Frame::new()
         .fill(palette.panel)
         .stroke(Stroke::new(1.0, palette.border))
         .corner_radius(CornerRadius::same(CRAFT_ISLAND_RADIUS))
         .outer_margin(outer_margin)
-        .inner_margin(Margin::same(0))
+        .inner_margin(Margin::same(1))
+}
+
+/// Renders a floating elevated island panel (`radius = 8`, `1px` border) and repaints the crisp
+/// `1px` rounded border stroke on top after `add_contents` so all 4 corners remain razor-sharp.
+pub fn show_craft_island<R>(ui: &mut Ui, palette: &CraftPalette, outer_margin: Margin, add_contents: impl FnOnce(&mut Ui) -> R) -> R {
+    let inner = island_frame(palette, outer_margin).show(ui, |ui| {
+        ui.set_min_size(ui.available_size());
+        add_contents(ui)
+    });
+    ui.painter().rect_stroke(
+        inner.response.rect,
+        CornerRadius::same(CRAFT_ISLAND_RADIUS),
+        Stroke::new(1.0, palette.border),
+        egui::StrokeKind::Inside,
+    );
+    inner.inner
 }
 
 /// Text slots for an embedded `26px` per-island footer.
@@ -34,12 +51,14 @@ pub struct IslandFooterSpec<'a> {
 
 /// Renders the canonical embedded `26px` bottom status strip inside an island panel,
 /// separated from the island body by a crisp `1px` hairline divider.
+///
+/// Uses a transparent frame so the parent island's rounded bottom corners (`radius = 8`) are never occluded.
 pub fn show_island_footer(ui: &mut Ui, spec: IslandFooterSpec<'_>, palette: &CraftPalette) {
     let avail_w = ui.available_width().max(1.0);
     let (div_r, _) = ui.allocate_exact_size(Vec2::new(avail_w, 1.0), Sense::hover());
     ui.painter().rect_filled(div_r, 0.0, palette.divider);
 
-    Frame::new().fill(palette.panel).inner_margin(Margin::symmetric(12, 0)).show(ui, |ui| {
+    Frame::new().inner_margin(Margin::symmetric(12, 0)).show(ui, |ui| {
         ui.set_min_height(CRAFT_FOOTER_H - 1.0);
         ui.set_max_height(CRAFT_FOOTER_H - 1.0);
         ui.horizontal_centered(|ui| {

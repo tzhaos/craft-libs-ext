@@ -20,8 +20,8 @@ pub use crate::controls::{
     underline_tabs,
 };
 pub use crate::island::{
-    CRAFT_FOOTER_H, CRAFT_GAP, CRAFT_ISLAND_RADIUS, CRAFT_TITLE_H, IslandFooterSpec, SplitGutterSpec, island_frame, show_island_footer,
-    show_split_gutter,
+    CRAFT_FOOTER_H, CRAFT_GAP, CRAFT_ISLAND_RADIUS, CRAFT_TITLE_H, IslandFooterSpec, SplitGutterSpec, island_frame, show_craft_island,
+    show_island_footer, show_split_gutter,
 };
 pub use crate::overlays::{
     CommandPaletteItem, SettingsNavItem, dismiss_dropdown_on_outside_click, dropdown_frame, modal_scrim, settings_option_pill,
