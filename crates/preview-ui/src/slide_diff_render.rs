@@ -113,26 +113,27 @@ fn show_pptx_top_bar(ui: &mut Ui, diff: &PptxVisualDiff, state: &mut PreviewView
 }
 
 fn slide_tab_pill(ui: &mut Ui, label: &str, badge: Option<(&str, Color32)>, selected: bool, theme: &PreviewTheme) -> bool {
-    let active_bg = if theme.is_dark { Color32::from_rgb(0xE4, 0xE6, 0xEC) } else { Color32::from_rgb(0x1F, 0x24, 0x30) };
-    let active_fg = if theme.is_dark { Color32::from_rgb(0x11, 0x12, 0x16) } else { Color32::WHITE };
-    let fg = if selected { active_fg } else { theme.text_sec };
+    let sel_bg = if theme.is_dark { Color32::from_rgb(0x23, 0x26, 0x32) } else { Color32::from_rgb(0xEC, 0xF0, 0xF9) };
+    let sel_border = if theme.is_dark { Color32::from_rgb(0x31, 0x41, 0x66) } else { Color32::from_rgb(0xC4, 0xD3, 0xEE) };
+    let fg = if selected { theme.syn_type } else { theme.text_sec };
     let g = ui.painter().layout_no_wrap(label.to_owned(), FontId::proportional(10.5), fg);
     let badge_w = if badge.is_some() { 16.0 } else { 0.0 };
     let (r, resp) = ui.allocate_exact_size(Vec2::new(g.size().x + 18.0 + badge_w, 24.0), Sense::click());
     let p = ui.painter();
-    if selected {
-        p.rect_filled(r, CornerRadius::same(5), active_bg);
+    let (fill, border) = if selected {
+        (sel_bg, sel_border)
+    } else if resp.hovered() {
+        (theme.hover_bg, theme.border)
     } else {
-        let fill = if resp.hovered() { theme.hover_bg } else { theme.card_bg };
-        p.rect_filled(r, CornerRadius::same(5), fill);
-        p.rect_stroke(r, CornerRadius::same(5), Stroke::new(1.0, theme.border), egui::StrokeKind::Inside);
-    }
+        (theme.card_bg, theme.border)
+    };
+    p.rect_filled(r, CornerRadius::same(5), fill);
+    p.rect_stroke(r, CornerRadius::same(5), Stroke::new(1.0, border), egui::StrokeKind::Inside);
     let tx = r.min.x + 9.0;
     p.galley(Pos2::new(tx, (r.center().y - g.size().y * 0.5).round()), g.clone(), fg);
     if let Some((b_txt, b_col)) = badge {
-        let col = if selected { active_fg } else { b_col };
-        let bg = p.layout_no_wrap(b_txt.to_owned(), FontId::monospace(10.0), col);
-        p.galley(Pos2::new(tx + g.size().x + 6.0, (r.center().y - bg.size().y * 0.5).round()), bg, col);
+        let bg = p.layout_no_wrap(b_txt.to_owned(), FontId::monospace(10.0), b_col);
+        p.galley(Pos2::new(tx + g.size().x + 6.0, (r.center().y - bg.size().y * 0.5).round()), bg, b_col);
     }
     resp.clicked()
 }

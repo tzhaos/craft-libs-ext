@@ -118,9 +118,9 @@ pub fn paint_hairline_chip(painter: &egui::Painter, rect: Rect, label: &str, sty
     }
 }
 
-/// Renders an inverted-monochrome filter chip (`#1F2430` Light / `#E4E6EC` Dark when selected; neutral chip otherwise).
+/// Renders a restrained filter chip (`selected` uses unified soft cobalt surface + hairline border; neutral chip otherwise).
 pub fn inverted_filter_chip(ui: &mut Ui, label: &str, selected: bool, palette: &CraftPalette) -> Response {
-    let fg = if selected { palette.active_fg } else { palette.text_sec };
+    let fg = if selected { palette.accent_text } else { palette.text_sec };
     let g = ui.painter().layout_no_wrap(label.to_owned(), FontId::proportional(10.5), fg);
     let w = (g.size().x + 18.0).ceil().max(42.0);
     let (rect, mut resp) = ui.allocate_exact_size(Vec2::new(w, 22.0), Sense::click());
@@ -129,21 +129,19 @@ pub fn inverted_filter_chip(ui: &mut Ui, label: &str, selected: bool, palette: &
     }
     let p = ui.painter();
     let (bg, border) = if selected {
-        (palette.active_bg, Color32::TRANSPARENT)
+        (palette.selected, palette.accent_border)
     } else if resp.hovered() {
         (palette.hover, palette.selected_border)
     } else {
         (palette.chip, palette.border)
     };
     p.rect_filled(rect, CornerRadius::same(5), bg);
-    if border != Color32::TRANSPARENT {
-        p.rect_stroke(rect, CornerRadius::same(5), Stroke::new(1.0, border), StrokeKind::Inside);
-    }
+    p.rect_stroke(rect, CornerRadius::same(5), Stroke::new(1.0, border), StrokeKind::Inside);
     p.galley(Pos2::new((rect.center().x - g.size().x * 0.5).round(), (rect.center().y - g.size().y * 0.5).round()), g, fg);
     resp
 }
 
-/// Renders a compact segmented toggle control with an inverted monochrome active thumb (`#1F2430` / `#E4E6EC`).
+/// Renders a compact segmented toggle control with a crisp elevated cobalt-accented active thumb.
 ///
 /// Returns `Some(index)` when a different option is clicked.
 pub fn segmented_toggle(ui: &mut Ui, id_salt: &str, labels: &[&str], active: usize, palette: &CraftPalette) -> Option<usize> {
@@ -174,11 +172,13 @@ pub fn segmented_toggle(ui: &mut Ui, id_salt: &str, labels: &[&str], active: usi
         }
         let is_active = idx == active;
         if is_active {
-            p.rect_filled(seg_r, CornerRadius::same(4), palette.active_bg);
+            let thumb_bg = if palette.is_dark { palette.selected } else { palette.panel };
+            p.rect_filled(seg_r, CornerRadius::same(4), thumb_bg);
+            p.rect_stroke(seg_r, CornerRadius::same(4), Stroke::new(1.0, palette.accent_border), StrokeKind::Inside);
         } else if resp.hovered() {
             p.rect_filled(seg_r, CornerRadius::same(4), palette.hover);
         }
-        let fg = if is_active { palette.active_fg } else { palette.text_muted };
+        let fg = if is_active { palette.accent_text } else { palette.text_muted };
         let g = p.layout_no_wrap((*lbl).to_owned(), font.clone(), fg);
         p.galley(Pos2::new((seg_r.center().x - g.size().x * 0.5).round(), (seg_r.center().y - g.size().y * 0.5).round()), g, fg);
         if resp.clicked() && !is_active {
@@ -189,8 +189,8 @@ pub fn segmented_toggle(ui: &mut Ui, id_salt: &str, labels: &[&str], active: usi
     clicked
 }
 
-/// Renders a clean `36px` suite-standard underline tab bar (`V5-L01` / ZipCraft F01) with a `2px`
-/// inverted monochrome active indicator and bottom hairline divider.
+/// Renders a clean `36px` suite-standard underline tab bar with a `2px` cobalt active indicator
+/// and bottom hairline divider.
 pub fn underline_tabs(ui: &mut Ui, id_salt: &str, labels: &[&str], active: usize, palette: &CraftPalette) -> Option<usize> {
     if labels.is_empty() {
         return None;
@@ -220,7 +220,7 @@ pub fn underline_tabs(ui: &mut Ui, id_salt: &str, labels: &[&str], active: usize
         if is_active {
             let ind_w = (tab_w - 44.0).clamp(32.0, tab_w - 16.0);
             let ind_r = Rect::from_min_size(Pos2::new((r.center().x - ind_w * 0.5).round(), bar_r.max.y - 2.5), Vec2::new(ind_w, 2.0));
-            p.rect_filled(ind_r, CornerRadius::same(1), palette.active_bg);
+            p.rect_filled(ind_r, CornerRadius::same(1), palette.accent);
         }
         if resp.clicked() && !is_active {
             clicked = Some(idx);

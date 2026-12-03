@@ -312,9 +312,9 @@ pub fn show_settings_shell(
     (picked_nav, close_clicked)
 }
 
-/// Paints an inactive hairline stroke option pill for settings rows (`#1F2430` / `#E4E6EC` inverted when active).
+/// Paints an option pill for settings rows (unified soft cobalt surface + hairline border when selected).
 pub fn settings_option_pill(ui: &mut Ui, label: &str, selected: bool, min_width: f32, palette: &CraftPalette) -> egui::Response {
-    let fg = if selected { palette.active_fg } else { palette.text_sec };
+    let fg = if selected { palette.accent_text } else { palette.text_sec };
     let g = ui.painter().layout_no_wrap(label.to_owned(), FontId::proportional(11.0), fg);
     let w = (g.size().x + 20.0).ceil().max(min_width);
     let (r, mut resp) = ui.allocate_exact_size(Vec2::new(w, 28.0), Sense::click());
@@ -322,14 +322,15 @@ pub fn settings_option_pill(ui: &mut Ui, label: &str, selected: bool, min_width:
         resp = resp.on_hover_cursor(CursorIcon::PointingHand);
     }
     let p = ui.painter();
-    if selected {
-        p.rect_filled(r, CornerRadius::same(6), palette.active_bg);
+    let (bg, st) = if selected {
+        (palette.selected, palette.accent_border)
+    } else if resp.hovered() {
+        (palette.hover, palette.selected_border)
     } else {
-        let bg = if resp.hovered() { palette.hover } else { palette.chip };
-        let st = if resp.hovered() { palette.selected_border } else { palette.border };
-        p.rect_filled(r, CornerRadius::same(6), bg);
-        p.rect_stroke(r, CornerRadius::same(6), Stroke::new(1.0, st), StrokeKind::Inside);
-    }
+        (palette.chip, palette.border)
+    };
+    p.rect_filled(r, CornerRadius::same(6), bg);
+    p.rect_stroke(r, CornerRadius::same(6), Stroke::new(1.0, st), StrokeKind::Inside);
     p.galley(Pos2::new((r.center().x - g.size().x * 0.5).round(), (r.center().y - g.size().y * 0.5).round()), g, fg);
     resp
 }
