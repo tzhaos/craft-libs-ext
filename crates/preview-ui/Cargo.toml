@@ -1,0 +1,16 @@
+[package]
+name = "craft-preview-ui"
+description = "Reusable egui read-only renderer for craft-preview documents, Markdown, spreadsheets, slides, PDFs, and craft-syntax code"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+craft-preview = { workspace = true }
+craft-syntax = { workspace = true }
+egui = { workspace = true }

@@ -1,0 +1,86 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+rust-version = "1.95"
+repository = "https://github.com/tzhaos/craft-libs-ext"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+cognitive_complexity = "deny"
+too_many_arguments = "deny"
+wildcard_imports = "deny"
+dbg_macro = "warn"
+todo = "warn"
+
+[workspace.dependencies]
+# Internal craft-libs-ext crates (official craft-<capability> naming)
+craft-encoding = { path = "crates/encoding" }
+craft-syntax = { path = "crates/syntax" }
+craft-preview = { path = "crates/preview" }
+craft-preview-ui = { path = "crates/preview-ui" }
+
+# Official ArtCraft shared libraries — single pinned rev (storytold/craft-libs)
+craft-atomic = { git = "https://github.com/storytold/craft-libs", rev = "b35f1f64f39dd05f98aba784dae7ea4dc79d9277", version = "=0.1.0" }
+craft-codepage = { git = "https://github.com/storytold/craft-libs", rev = "b35f1f64f39dd05f98aba784dae7ea4dc79d9277", version = "=0.1.0" }
+craft-csv = { git = "https://github.com/storytold/craft-libs", rev = "b35f1f64f39dd05f98aba784dae7ea4dc79d9277", version = "=0.1.0" }
+craft-doc-binary = { git = "https://github.com/storytold/craft-libs", rev = "b35f1f64f39dd05f98aba784dae7ea4dc79d9277", version = "=0.1.0" }
+craft-docx = { git = "https://github.com/storytold/craft-libs", rev = "b35f1f64f39dd05f98aba784dae7ea4dc79d9277", version = "=0.1.0" }
+craft-flow = { git = "https://github.com/storytold/craft-libs", rev = "b35f1f64f39dd05f98aba784dae7ea4dc79d9277", version = "=0.1.0" }
+craft-image-codecs = { git = "https://github.com/storytold/craft-libs", rev = "b35f1f64f39dd05f98aba784dae7ea4dc79d9277", version = "=0.1.0" }
+craft-markdown = { git = "https://github.com/storytold/craft-libs", rev = "b35f1f64f39dd05f98aba784dae7ea4dc79d9277", version = "=0.1.0" }
+craft-metadata = { git = "https://github.com/storytold/craft-libs", rev = "b35f1f64f39dd05f98aba784dae7ea4dc79d9277", version = "=0.1.0" }
+craft-ods = { git = "https://github.com/storytold/craft-libs", rev = "b35f1f64f39dd05f98aba784dae7ea4dc79d9277", version = "=0.1.0" }
+craft-pdf = { git = "https://github.com/storytold/craft-libs", rev = "b35f1f64f39dd05f98aba784dae7ea4dc79d9277", version = "=0.1.0", features = ["read", "raster"] }
+craft-pptx = { git = "https://github.com/storytold/craft-libs", rev = "b35f1f64f39dd05f98aba784dae7ea4dc79d9277", version = "=0.1.0" }
+craft-psd = { git = "https://github.com/storytold/craft-libs", rev = "b35f1f64f39dd05f98aba784dae7ea4dc79d9277", version = "=0.1.0" }
+craft-rtf = { git = "https://github.com/storytold/craft-libs", rev = "b35f1f64f39dd05f98aba784dae7ea4dc79d9277", version = "=0.1.0" }
+craft-sheet = { git = "https://github.com/storytold/craft-libs", rev = "b35f1f64f39dd05f98aba784dae7ea4dc79d9277", version = "=0.1.0" }
+craft-sniff = { git = "https://github.com/storytold/craft-libs", rev = "b35f1f64f39dd05f98aba784dae7ea4dc79d9277", version = "=0.1.0" }
+craft-svg = { git = "https://github.com/storytold/craft-libs", rev = "b35f1f64f39dd05f98aba784dae7ea4dc79d9277", version = "=0.1.0", features = ["tree-render"] }
+craft-wordmodel = { git = "https://github.com/storytold/craft-libs", rev = "b35f1f64f39dd05f98aba784dae7ea4dc79d9277", version = "=0.1.0" }
+craft-xls = { git = "https://github.com/storytold/craft-libs", rev = "b35f1f64f39dd05f98aba784dae7ea4dc79d9277", version = "=0.1.0" }
+craft-xlsx = { git = "https://github.com/storytold/craft-libs", rev = "b35f1f64f39dd05f98aba784dae7ea4dc79d9277", version = "=0.1.0" }
+
+# UI framework (patched to storytold/egui 0.37 below)
+egui = { version = "0.37", default-features = false }
+
+# Foundation crates (ArtCraft license allowlist)
+chardetng = "1.0"
+encoding_rs = "0.8"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif", "bmp", "tiff"] }
+proptest = "1"
+serde = { version = "1", features = ["derive"] }
+similar = "3.2"
+syntect = { version = "5.3", default-features = false, features = ["default-fancy"] }
+tempfile = "3"
+thiserror = "2"
+
+[patch.crates-io]
+hayro = { git = "https://github.com/storytold/craft-libs", rev = "b35f1f64f39dd05f98aba784dae7ea4dc79d9277" }
+hayro-interpret = { git = "https://github.com/storytold/craft-libs", rev = "b35f1f64f39dd05f98aba784dae7ea4dc79d9277" }
+hayro-syntax = { git = "https://github.com/storytold/craft-libs", rev = "b35f1f64f39dd05f98aba784dae7ea4dc79d9277" }
+hayro-jbig2 = { git = "https://github.com/storytold/craft-libs", rev = "b35f1f64f39dd05f98aba784dae7ea4dc79d9277" }
+vello_common = { git = "https://github.com/storytold/craft-libs", rev = "b35f1f64f39dd05f98aba784dae7ea4dc79d9277" }
+vello_cpu = { git = "https://github.com/storytold/craft-libs", rev = "b35f1f64f39dd05f98aba784dae7ea4dc79d9277" }
+ecolor = { git = "https://github.com/storytold/egui.git", rev = "932a73b28560acb1a695533307b2cd0d66a42081" }
+emath = { git = "https://github.com/storytold/egui.git", rev = "932a73b28560acb1a695533307b2cd0d66a42081" }
+epaint = { git = "https://github.com/storytold/egui.git", rev = "932a73b28560acb1a695533307b2cd0d66a42081" }
+egui = { git = "https://github.com/storytold/egui.git", rev = "932a73b28560acb1a695533307b2cd0d66a42081" }
+
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+opt-level = 2
+debug = false
+
+[profile.dev.build-override]
+opt-level = 2
+debug = false

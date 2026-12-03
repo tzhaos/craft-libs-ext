@@ -1,0 +1,24 @@
+[package]
+name = "craft-encoding"
+description = "Character encoding auto-detection, conversion, content-first binary sniffing, and atomic text I/O for Craft apps"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+chardetng = { workspace = true }
+craft-atomic = { workspace = true }
+craft-codepage = { workspace = true }
+craft-sniff = { workspace = true }
+encoding_rs = { workspace = true }
+serde = { workspace = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+proptest = { workspace = true }
+tempfile = { workspace = true }

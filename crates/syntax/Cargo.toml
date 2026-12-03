@@ -1,0 +1,15 @@
+[package]
+name = "craft-syntax"
+description = "Pure-Rust multi-language syntax highlighting and log lexing mapped to theme-independent semantic roles"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+serde = { workspace = true }
+syntect = { workspace = true }
