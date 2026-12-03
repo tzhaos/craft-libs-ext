@@ -25,18 +25,19 @@ pub fn island_frame(palette: &CraftPalette, outer_margin: Margin) -> Frame {
 }
 
 /// Renders a floating elevated island panel (`radius = 8`, `1px` border) and repaints the crisp
-/// `1px` rounded border stroke on top after `add_contents` so all 4 corners remain razor-sharp.
+/// `1px` rounded border stroke on top of the card perimeter (inset by `outer_margin`) so all 4
+/// corners remain razor-sharp over one continuous floor background.
 pub fn show_craft_island<R>(ui: &mut Ui, palette: &CraftPalette, outer_margin: Margin, add_contents: impl FnOnce(&mut Ui) -> R) -> R {
     let inner = island_frame(palette, outer_margin).show(ui, |ui| {
         ui.set_min_size(ui.available_size());
         add_contents(ui)
     });
-    ui.painter().rect_stroke(
-        inner.response.rect,
-        CornerRadius::same(CRAFT_ISLAND_RADIUS),
-        Stroke::new(1.0, palette.border),
-        egui::StrokeKind::Inside,
+    let r = inner.response.rect;
+    let card_rect = Rect::from_min_max(
+        Pos2::new(r.min.x + f32::from(outer_margin.left), r.min.y + f32::from(outer_margin.top)),
+        Pos2::new(r.max.x - f32::from(outer_margin.right), r.max.y - f32::from(outer_margin.bottom)),
     );
+    ui.painter().rect_stroke(card_rect, CornerRadius::same(CRAFT_ISLAND_RADIUS), Stroke::new(1.0, palette.border), egui::StrokeKind::Inside);
     inner.inner
 }
 
