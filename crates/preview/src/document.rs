@@ -13,6 +13,7 @@ use std::sync::Arc;
 
 use craft_math::math::MNode;
 
+use crate::doc_diff::{WordVisualDiff, compute_word_visual_diff};
 use crate::image_diff::RgbaBitmap;
 use crate::pptx_extract::parse_pptx_rich;
 use crate::rich_doc::{ChartModel, RichInline, RichSpan, RichTable, SlideElement, TextAlign, VectorGraphic};
@@ -205,7 +206,8 @@ pub enum DocumentContent {
     },
 }
 
-/// Headless read-only document preview payload with optional extracted/source text diff against baseline.
+/// Headless read-only document preview payload with optional extracted/source text diff and
+/// synchronized visual structural diff against baseline.
 #[derive(Clone, Debug)]
 pub struct DocumentModel {
     pub kind: DocumentKind,
@@ -216,6 +218,7 @@ pub struct DocumentModel {
     pub content: DocumentContent,
     pub plain_text: String,
     pub text_diff: Option<TextDiffModel>,
+    pub word_visual_diff: Option<Box<WordVisualDiff>>,
 }
 
 /// Attempts to parse `new_file` (or `old_file` if deleted) into a read-only [`DocumentModel`].
@@ -247,38 +250,77 @@ pub fn inspect_document_pair(repo_path: &str, old_file: Option<&Path>, new_file:
         *baseline_raw_pdf = base_raw;
     }
 
-    let text_diff = compute_optional_doc_text_diff(repo_path, kind, old_file, new_file, &plain_text, encoding_label);
+    let (text_diff, word_visual_diff) = compute_optional_doc_diffs(repo_path, kind, old_file, new_file, &content, &plain_text, encoding_label);
 
-    Ok(DocumentModel { kind, format_badge, old_size, new_size, encoding_label, content, plain_text, text_diff })
+    Ok(DocumentModel {
+        kind,
+        format_badge,
+        old_size,
+        new_size,
+        encoding_label,
+        content,
+        plain_text,
+        text_diff,
+        word_visual_diff: word_visual_diff.map(Box::new),
+    })
 }
 
-fn compute_optional_doc_text_diff(
+fn compute_optional_doc_diffs(
     repo_path: &str,
     kind: DocumentKind,
     old_file: Option<&Path>,
     new_file: Option<&Path>,
+    new_content: &DocumentContent,
     new_plain_text: &str,
     encoding_label: &'static str,
-) -> Option<TextDiffModel> {
+) -> (Option<TextDiffModel>, Option<WordVisualDiff>) {
     if kind == DocumentKind::Pdf {
-        return None;
+        return (None, None);
     }
     if kind == DocumentKind::Markdown {
         let old_text = old_file.and_then(|p| std::fs::read(p).ok()).map(|b| decode_text_bytes(&b).0).unwrap_or_default();
         let new_text = new_file.and_then(|p| std::fs::read(p).ok()).map(|b| decode_text_bytes(&b).0).unwrap_or_default();
-        return Some(compute_text_diff_with_meta(&old_text, &new_text, encoding_label, "Markdown".to_owned(), false));
+        let td = Some(compute_text_diff_with_meta(&old_text, &new_text, encoding_label, "Markdown".to_owned(), false));
+        let vd = if old_file.is_some()
+            && new_file.is_some()
+            && old_text != new_text
+            && let DocumentContent::Word { blocks: old_blocks, .. } = parse_markdown_str(&old_text)
+            && let DocumentContent::Word { blocks: new_blocks, .. } = new_content
+        {
+            let computed = compute_word_visual_diff(&old_blocks, new_blocks);
+            computed.has_changes().then_some(computed)
+        } else {
+            None
+        };
+        return (td, vd);
     }
-    let old_path = old_file?;
-    let _new_path = new_file?;
-    if std::fs::metadata(old_path).ok()?.len() > MAX_DOCUMENT_PREVIEW_BYTES {
-        return None;
+    let (Some(old_path), Some(_new_path)) = (old_file, new_file) else {
+        return (None, None);
+    };
+    if std::fs::metadata(old_path).ok().is_none_or(|m| m.len() > MAX_DOCUMENT_PREVIEW_BYTES) {
+        return (None, None);
     }
-    let old_bytes = std::fs::read(old_path).ok()?;
-    let (_, old_plain, _) = parse_document_for_path(repo_path, kind, &old_bytes).ok()?;
-    if old_plain == new_plain_text {
-        return None;
-    }
-    Some(compute_text_diff_with_meta(&old_plain, new_plain_text, "UTF-8", "Plain Text".to_owned(), false))
+    let Ok(old_bytes) = std::fs::read(old_path) else {
+        return (None, None);
+    };
+    let Ok((old_content, old_plain, _)) = parse_document_for_path(repo_path, kind, &old_bytes) else {
+        return (None, None);
+    };
+
+    let vd = if let (DocumentContent::Word { blocks: old_blocks, .. }, DocumentContent::Word { blocks: new_blocks, .. }) = (&old_content, new_content)
+    {
+        let computed = compute_word_visual_diff(old_blocks, new_blocks);
+        computed.has_changes().then_some(computed)
+    } else {
+        None
+    };
+
+    let td = if old_plain != new_plain_text {
+        Some(compute_text_diff_with_meta(&old_plain, new_plain_text, "UTF-8", "Plain Text".to_owned(), false))
+    } else {
+        None
+    };
+    (td, vd)
 }
 
 /// Parses raw bytes of a supported document into structured read-only content plus plain text.

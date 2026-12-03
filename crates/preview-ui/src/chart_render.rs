@@ -6,10 +6,17 @@
 
 use std::f32::consts::TAU;
 
-use craft_preview::{ChartKind, ChartModel, TextAlign, VectorGraphic, VectorGraphicItem};
+use craft_preview::{ChartKind, ChartModel, ChartPointDelta, TextAlign, VectorGraphic, VectorGraphicItem};
 use egui::{Color32, CornerRadius, FontId, Pos2, Rect, Sense, Shape, Stroke, Ui, Vec2};
 
 use crate::PreviewTheme;
+
+/// Optional diff overlay highlighting changed data points and numeric deltas on a chart.
+#[derive(Clone, Copy, Debug)]
+pub struct ChartDiffOverlay<'a> {
+    pub deltas: &'a [ChartPointDelta],
+    pub is_new_side: bool,
+}
 
 const PALETTE: [Color32; 8] = [
     Color32::from_rgb(0x25, 0x63, 0xEB), // Cobalt Blue
@@ -24,15 +31,32 @@ const PALETTE: [Color32; 8] = [
 
 /// Renders an interactive vector [`ChartModel`] inside a card of width `max_w`.
 pub fn show_chart(ui: &mut Ui, chart: &ChartModel, max_w: f32, theme: &PreviewTheme) {
-    let aspect = (chart.height_pt / chart.width_pt.max(1.0)).clamp(0.42, 0.78);
-    let w = max_w.clamp(240.0, 680.0);
-    let h = (w * aspect).clamp(190.0, 360.0);
+    show_chart_with_diff(ui, chart, max_w, theme, None);
+}
+
+/// Renders an interactive vector [`ChartModel`] with optional visual diff delta badges.
+pub fn show_chart_with_diff(ui: &mut Ui, chart: &ChartModel, max_w: f32, theme: &PreviewTheme, diff: Option<ChartDiffOverlay<'_>>) {
+    let aspect = (chart.height_pt / chart.width_pt.max(1.0)).clamp(0.44, 0.78);
+    let w = max_w.clamp(220.0, 680.0);
+    let h = (w * aspect).clamp(185.0, 340.0);
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, h), Sense::hover());
-    paint_chart_in_rect(ui, chart, rect, resp.hover_pos(), theme);
+    paint_chart_in_rect_with_diff(ui, chart, rect, resp.hover_pos(), theme, diff);
 }
 
 /// Paints a [`ChartModel`] directly inside an explicit [`Rect`] (used both in Word A4 and PPTX 16:9 canvas).
 pub fn paint_chart_in_rect(ui: &Ui, chart: &ChartModel, rect: Rect, hover_pos: Option<Pos2>, theme: &PreviewTheme) {
+    paint_chart_in_rect_with_diff(ui, chart, rect, hover_pos, theme, None);
+}
+
+/// Paints a [`ChartModel`] inside `rect` with optional visual diff highlighting and `+Δ` badges.
+pub fn paint_chart_in_rect_with_diff(
+    ui: &Ui,
+    chart: &ChartModel,
+    rect: Rect,
+    hover_pos: Option<Pos2>,
+    theme: &PreviewTheme,
+    diff: Option<ChartDiffOverlay<'_>>,
+) {
     let p = ui.painter();
     let bg = if theme.is_dark { theme.sidebar_bg } else { Color32::WHITE };
     p.rect_filled(rect, CornerRadius::same(8), bg);
@@ -42,7 +66,7 @@ pub fn paint_chart_in_rect(ui: &Ui, chart: &ChartModel, rect: Rect, hover_pos: O
     if let Some(title) = chart.title.as_deref()
         && !title.is_empty()
     {
-        let g = p.layout_no_wrap(title.to_owned(), FontId::proportional(13.0), theme.text);
+        let g = p.layout_no_wrap(title.to_owned(), FontId::proportional(12.5), theme.text);
         p.galley(Pos2::new(rect.center().x - g.size().x * 0.5, top_y), g.clone(), theme.text);
         p.galley(Pos2::new(rect.center().x - g.size().x * 0.5 + 0.4, top_y), g, theme.text);
         top_y += 22.0;
@@ -54,9 +78,9 @@ pub fn paint_chart_in_rect(ui: &Ui, chart: &ChartModel, rect: Rect, hover_pos: O
             Rect::from_min_max(Pos2::new(rect.min.x + 16.0, top_y + 4.0), Pos2::new(rect.max.x - 16.0, rect.max.y - legend_h - 8.0))
         }
         ChartKind::Bar | ChartKind::BarStacked => {
-            Rect::from_min_max(Pos2::new(rect.min.x + 74.0, top_y + 6.0), Pos2::new(rect.max.x - 20.0, rect.max.y - legend_h - 24.0))
+            Rect::from_min_max(Pos2::new(rect.min.x + 74.0, top_y + 8.0), Pos2::new(rect.max.x - 20.0, rect.max.y - legend_h - 24.0))
         }
-        _ => Rect::from_min_max(Pos2::new(rect.min.x + 54.0, top_y + 6.0), Pos2::new(rect.max.x - 20.0, rect.max.y - legend_h - 28.0)),
+        _ => Rect::from_min_max(Pos2::new(rect.min.x + 50.0, top_y + 10.0), Pos2::new(rect.max.x - 16.0, rect.max.y - legend_h - 28.0)),
     };
 
     if plot_rect.width() < 40.0 || plot_rect.height() < 40.0 {
@@ -68,7 +92,7 @@ pub fn paint_chart_in_rect(ui: &Ui, chart: &ChartModel, rect: Rect, hover_pos: O
         ChartKind::Bar | ChartKind::BarStacked => paint_bar_chart(ui, chart, plot_rect, hover_pos, theme),
         ChartKind::Line | ChartKind::Area => paint_line_area_chart(ui, chart, plot_rect, hover_pos, theme),
         ChartKind::Scatter => paint_scatter_chart(ui, chart, plot_rect, hover_pos, theme),
-        ChartKind::Column | ChartKind::ColumnStacked => paint_column_chart(ui, chart, plot_rect, hover_pos, theme),
+        ChartKind::Column | ChartKind::ColumnStacked => paint_column_chart(ui, chart, plot_rect, hover_pos, theme, diff),
     };
 
     if chart.show_legend {
@@ -189,7 +213,14 @@ fn paint_x_categories(ui: &Ui, plot: Rect, categories: &[String], theme: &Previe
     }
 }
 
-fn paint_column_chart(ui: &Ui, chart: &ChartModel, plot: Rect, hover: Option<Pos2>, theme: &PreviewTheme) -> Option<(Pos2, String)> {
+fn paint_column_chart(
+    ui: &Ui,
+    chart: &ChartModel,
+    plot: Rect,
+    hover: Option<Pos2>,
+    theme: &PreviewTheme,
+    diff: Option<ChartDiffOverlay<'_>>,
+) -> Option<(Pos2, String)> {
     let stacked = chart.kind == ChartKind::ColumnStacked;
     let (lo, hi) = value_bounds(chart, stacked);
     paint_y_grid_and_axes(ui, plot, lo, hi, theme);
@@ -241,10 +272,48 @@ fn paint_column_chart(ui: &Ui, chart: &ChartModel, plot: Rect, hover: Option<Pos
             let is_hov = hover.is_some_and(|hp| bar_r.contains(hp));
             let fill = if is_hov { col.gamma_multiply(1.12) } else { col };
             p.rect_filled(bar_r, CornerRadius { nw: 3, ne: 3, sw: 0, se: 0 }, fill);
-            if chart.show_data_labels && bar_r.width() >= 18.0 {
+
+            let pt_delta = diff.and_then(|d| {
+                let cat_name = chart.categories.get(ci).map_or("", String::as_str);
+                d.deltas.iter().find(|pt| pt.series_name == ser.name && pt.category_name == cat_name).map(|pt| (d.is_new_side, pt))
+            });
+
+            if let Some((is_new, pt)) = pt_delta {
+                let ring = if is_new { Color32::from_rgb(0x16, 0xA3, 0x4A) } else { Color32::from_rgb(0xDC, 0x26, 0x26) };
+                p.rect_stroke(bar_r, CornerRadius { nw: 3, ne: 3, sw: 0, se: 0 }, Stroke::new(1.6, ring), egui::StrokeKind::Inside);
+                if is_new
+                    && let Some(delta) = pt.delta
+                    && bar_r.width() >= 14.0
+                {
+                    let sign = if delta >= 0.0 { "+" } else { "" };
+                    let badge_txt = format!("{sign}{}", format_num(delta));
+                    let badge_bg = if delta >= 0.0 {
+                        if theme.is_dark { Color32::from_rgb(0x14, 0x53, 0x2D) } else { Color32::from_rgb(0xDC, 0xFC, 0xE7) }
+                    } else if theme.is_dark {
+                        Color32::from_rgb(0x7F, 0x1D, 0x1D)
+                    } else {
+                        Color32::from_rgb(0xFE, 0xE2, 0xE2)
+                    };
+                    let badge_fg = if delta >= 0.0 {
+                        if theme.is_dark { Color32::from_rgb(0x86, 0xEF, 0xAC) } else { Color32::from_rgb(0x15, 0x80, 0x3D) }
+                    } else if theme.is_dark {
+                        Color32::from_rgb(0xFC, 0xA5, 0xA5)
+                    } else {
+                        Color32::from_rgb(0xB9, 0x1C, 0x1C)
+                    };
+                    let g = p.layout_no_wrap(badge_txt, FontId::proportional(9.0), badge_fg);
+                    let br = Rect::from_center_size(
+                        Pos2::new(bar_r.center().x, (bar_r.min.y - g.size().y * 0.5 - 4.0).max(plot.min.y - 8.0)),
+                        g.size() + Vec2::new(6.0, 2.0),
+                    );
+                    p.rect_filled(br, CornerRadius::same(3), badge_bg);
+                    p.galley(Pos2::new(br.min.x + 3.0, br.min.y + 1.0), g, badge_fg);
+                }
+            } else if chart.show_data_labels && bar_r.width() >= 18.0 {
                 let g = p.layout_no_wrap(format_num(*val), FontId::proportional(9.5), theme.text_sec);
                 p.galley(Pos2::new(bar_r.center().x - g.size().x * 0.5, bar_r.min.y - g.size().y - 2.0), g, theme.text_sec);
             }
+
             if is_hov {
                 let cat_name = chart.categories.get(ci).map_or("", String::as_str);
                 tooltip = Some((Pos2::new(bar_r.center().x, bar_r.min.y), format!("{cat_name} · {}: {}", ser.name, format_num(*val))));

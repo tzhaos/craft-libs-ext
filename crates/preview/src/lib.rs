@@ -5,6 +5,7 @@
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
 pub mod csv_diff;
+pub mod doc_diff;
 pub mod document;
 pub mod image_diff;
 pub mod media_decode;
@@ -16,6 +17,11 @@ pub mod word_extract;
 use std::path::Path;
 
 pub use crate::csv_diff::{CellDiffKind, CsvDiffModel, CsvDiffRow, DiffCell, compute_csv_diff, is_tabular_path};
+pub use crate::doc_diff::{
+    AlignedBlockDiff, BlockDiffDetail, ChangeCategory, ChangeItem, ChangeKind, ChartPointDelta, ChartVisualDiff, DiffWordSpan, EquationVisualDiff,
+    ImageVisualDiff, TableCellDiff, TableRowDiff, TableVisualDiff, WordVisualDiff, collect_math_leaf_tokens, compute_text_word_diff,
+    compute_word_visual_diff,
+};
 pub use crate::document::{
     DocumentContent, DocumentKind, DocumentModel, MAX_DOCUMENT_PREVIEW_BYTES, PdfPagePreview, PresentationSlide, SpreadsheetSheet, WordBlock,
     inspect_document_pair, is_document_path, parse_document_bytes, parse_markdown_str, render_pdf_page_on_demand,

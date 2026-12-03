@@ -5,6 +5,7 @@
 //! fractions, scripts, vector radicals (`√` + vinculum), n-ary limits (`∑`, `∫`, `∏`),
 //! auto-scaling vector delimiters (`()`, `[]`, `{}`, `||`), matrices, accents, and overbars.
 
+use std::collections::BTreeSet;
 use std::f32::consts::PI;
 
 use craft_math::math::{ColJc, FracKind, LimLoc, MNode, MRun, MSty, ScriptKind, is_integral};
@@ -289,10 +290,102 @@ fn run_is_italic(r: &MRun, text: &str) -> bool {
     }
 }
 
+const DIFF_DEL_TAG: &str = "__craft_diff_del__";
+const DIFF_ADD_TAG: &str = "__craft_diff_add__";
+
+/// Clones `nodes` and tags leaf `MNode::Run`s whose DFS indices appear in `changed_leaves`
+/// so [`paint_math`] renders crisp red/green diff highlight pills inside the 2D formula.
+#[must_use]
+pub fn annotate_math_diff_nodes(nodes: &[MNode], changed_leaves: &BTreeSet<usize>, is_new_side: bool) -> Vec<MNode> {
+    let mut idx = 0usize;
+    let tag = if is_new_side { DIFF_ADD_TAG } else { DIFF_DEL_TAG };
+    annotate_arg(nodes, changed_leaves, tag, &mut idx)
+}
+
+fn annotate_arg(nodes: &[MNode], changed: &BTreeSet<usize>, tag: &str, idx: &mut usize) -> Vec<MNode> {
+    nodes
+        .iter()
+        .map(|node| match node {
+            MNode::Run(r) => {
+                let cur = *idx;
+                *idx += 1;
+                let mut cloned = r.clone();
+                if changed.contains(&cur) {
+                    cloned.font = Some(tag.to_owned());
+                }
+                MNode::Run(cloned)
+            }
+            MNode::Frac { kind, num, den } => {
+                MNode::Frac { kind: *kind, num: annotate_arg(num, changed, tag, idx), den: annotate_arg(den, changed, tag, idx) }
+            }
+            MNode::Script { kind, base, sub, sup } => MNode::Script {
+                kind: *kind,
+                base: annotate_arg(base, changed, tag, idx),
+                sub: annotate_arg(sub, changed, tag, idx),
+                sup: annotate_arg(sup, changed, tag, idx),
+            },
+            MNode::Rad { deg, deg_hide, e } => {
+                MNode::Rad { deg: annotate_arg(deg, changed, tag, idx), deg_hide: *deg_hide, e: annotate_arg(e, changed, tag, idx) }
+            }
+            MNode::Nary { chr, lim_loc, grow, sub_hide, sup_hide, sub, sup, e } => MNode::Nary {
+                chr: *chr,
+                lim_loc: *lim_loc,
+                grow: *grow,
+                sub_hide: *sub_hide,
+                sup_hide: *sup_hide,
+                sub: annotate_arg(sub, changed, tag, idx),
+                sup: annotate_arg(sup, changed, tag, idx),
+                e: annotate_arg(e, changed, tag, idx),
+            },
+            MNode::Delim { beg, end, sep, grow, shp_match, elems } => MNode::Delim {
+                beg: *beg,
+                end: *end,
+                sep: *sep,
+                grow: *grow,
+                shp_match: *shp_match,
+                elems: elems.iter().map(|el| annotate_arg(el, changed, tag, idx)).collect(),
+            },
+            MNode::Func { name, e } => MNode::Func { name: annotate_arg(name, changed, tag, idx), e: annotate_arg(e, changed, tag, idx) },
+            MNode::Lim { upper, e, lim } => {
+                MNode::Lim { upper: *upper, e: annotate_arg(e, changed, tag, idx), lim: annotate_arg(lim, changed, tag, idx) }
+            }
+            MNode::Acc { chr, e } => MNode::Acc { chr: *chr, e: annotate_arg(e, changed, tag, idx) },
+            MNode::Bar { top, e } => MNode::Bar { top: *top, e: annotate_arg(e, changed, tag, idx) },
+            MNode::BorderBox { hide, strike, e } => MNode::BorderBox { hide: *hide, strike: *strike, e: annotate_arg(e, changed, tag, idx) },
+            MNode::Boxed { e } => MNode::Boxed { e: annotate_arg(e, changed, tag, idx) },
+            MNode::GroupChr { chr, top, e } => MNode::GroupChr { chr: *chr, top: *top, e: annotate_arg(e, changed, tag, idx) },
+            MNode::Matrix { rows, col_jc } => MNode::Matrix {
+                rows: rows.iter().map(|r| r.iter().map(|c| annotate_arg(c, changed, tag, idx)).collect()).collect(),
+                col_jc: col_jc.clone(),
+            },
+            MNode::EqArr { rows } => MNode::EqArr { rows: rows.iter().map(|r| annotate_arg(r, changed, tag, idx)).collect() },
+            MNode::Phant { show, zero_wid, zero_asc, zero_desc, e } => {
+                MNode::Phant { show: *show, zero_wid: *zero_wid, zero_asc: *zero_asc, zero_desc: *zero_desc, e: annotate_arg(e, changed, tag, idx) }
+            }
+        })
+        .collect()
+}
+
+fn diff_run_colors(r: &MRun, theme: &PreviewTheme) -> Option<(Color32, Color32)> {
+    match r.font.as_deref() {
+        Some(DIFF_DEL_TAG) => Some(if theme.is_dark {
+            (Color32::from_rgb(0x6B, 0x1D, 0x1D), Color32::from_rgb(0xFC, 0xA5, 0xA5))
+        } else {
+            (Color32::from_rgb(0xFE, 0xE2, 0xE2), Color32::from_rgb(0xB9, 0x1C, 0x1C))
+        }),
+        Some(DIFF_ADD_TAG) => Some(if theme.is_dark {
+            (Color32::from_rgb(0x14, 0x53, 0x2D), Color32::from_rgb(0x86, 0xEF, 0xAC))
+        } else {
+            (Color32::from_rgb(0xDC, 0xFC, 0xE7), Color32::from_rgb(0x15, 0x80, 0x3D))
+        }),
+        _ => None,
+    }
+}
+
 fn build_run_job(r: &MRun, size: f32, theme: &PreviewTheme) -> LayoutJob {
     let text = format_run_text(r);
     let eff_size = r.size.unwrap_or(size).clamp(MIN_MATH_SIZE, 42.0);
-    let color = r.color.map_or(theme.text, |c| Color32::from_rgb(c.0, c.1, c.2));
+    let color = diff_run_colors(r, theme).map(|(_, fg)| fg).unwrap_or_else(|| r.color.map_or(theme.text, |c| Color32::from_rgb(c.0, c.1, c.2)));
     let italics = run_is_italic(r, &text);
     let mut job = LayoutJob::default();
     job.append(&text, 0.0, TextFormat { font_id: FontId::proportional(eff_size), color, italics, ..Default::default() });
@@ -313,10 +406,15 @@ fn paint_run(ui: &Ui, r: &MRun, x: f32, baseline_y: f32, size: f32, theme: &Prev
     let job = build_run_job(r, size, theme);
     let galley = ui.painter().layout_job(job);
     let top_y = baseline_y - galley.size().y * 0.76;
-    let color = r.color.map_or(theme.text, |c| Color32::from_rgb(c.0, c.1, c.2));
+    let diff_colors = diff_run_colors(r, theme);
+    if let Some((bg, _)) = diff_colors {
+        let pill = Rect::from_min_size(Pos2::new(x - 1.5, top_y - 0.5), galley.size() + Vec2::new(3.0, 1.0));
+        ui.painter().rect_filled(pill, egui::CornerRadius::same(3), bg);
+    }
+    let color = diff_colors.map(|(_, fg)| fg).unwrap_or_else(|| r.color.map_or(theme.text, |c| Color32::from_rgb(c.0, c.1, c.2)));
     ui.painter().galley(Pos2::new(x, top_y), galley.clone(), color);
-    if matches!(r.sty, Some(MSty::Bold | MSty::BoldItalic)) {
-        ui.painter().galley(Pos2::new(x + 0.55, top_y), galley, color);
+    if matches!(r.sty, Some(MSty::Bold | MSty::BoldItalic)) || diff_colors.is_some() {
+        ui.painter().galley(Pos2::new(x + 0.50, top_y), galley, color);
     }
 }
 

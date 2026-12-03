@@ -8,6 +8,7 @@ pub mod chart_render;
 pub mod math_render;
 pub mod pdf_render;
 pub mod slide_render;
+pub mod word_diff_render;
 pub mod word_render;
 
 use std::collections::BTreeMap;
@@ -20,6 +21,7 @@ use egui::{
 };
 
 pub use crate::pdf_render::PdfCompareMode;
+pub use crate::word_diff_render::show_word_visual_diff;
 
 /// Theme palette tokens supplied by the host Craft application.
 #[derive(Clone, Copy, Debug)]
@@ -56,6 +58,15 @@ pub struct PreviewLabels<'a> {
     pub truncated_rows_prefix: &'a str,
     pub slide_prefix: &'a str,
     pub showing_pages_prefix: &'a str,
+    pub baseline_old: &'a str,
+    pub working_new: &'a str,
+    pub changes_only: &'a str,
+    pub unchanged_blocks: &'a str,
+    pub diff_equations: &'a str,
+    pub diff_charts: &'a str,
+    pub diff_tables: &'a str,
+    pub diff_figures: &'a str,
+    pub diff_paragraphs: &'a str,
 }
 
 impl Default for PreviewLabels<'static> {
@@ -67,11 +78,20 @@ impl Default for PreviewLabels<'static> {
             truncated_rows_prefix: "Showing first 250 of",
             slide_prefix: "Slide",
             showing_pages_prefix: "Showing first",
+            baseline_old: "Baseline (Old)",
+            working_new: "Working (New)",
+            changes_only: "Changes Only",
+            unchanged_blocks: "unchanged blocks",
+            diff_equations: "equations",
+            diff_charts: "charts",
+            diff_tables: "tables",
+            diff_figures: "figures",
+            diff_paragraphs: "paragraphs",
         }
     }
 }
 
-/// Per-view state for interactive sheet tabs, slide selection, PDF zoom/diff, and embedded image texture caching.
+/// Per-view state for interactive sheet tabs, slide selection, PDF zoom/diff, visual diff navigation, and texture caching.
 pub struct PreviewViewState {
     pub active_path: String,
     pub active_sheet: usize,
@@ -80,6 +100,9 @@ pub struct PreviewViewState {
     pub pdf_zoom: f32,
     pub pdf_compare_mode: PdfCompareMode,
     pub pdf_swipe_ratio: f32,
+    pub diff_only_changes: bool,
+    pub active_diff_change: usize,
+    pub scroll_to_diff_row: Option<usize>,
     pub(crate) pdf_tex_key: String,
     pub(crate) pdf_page_textures: BTreeMap<usize, (TextureHandle, RgbaBitmap)>,
     pub(crate) pdf_base_textures: BTreeMap<usize, (TextureHandle, RgbaBitmap)>,
@@ -97,6 +120,9 @@ impl Default for PreviewViewState {
             pdf_zoom: 1.0,
             pdf_compare_mode: PdfCompareMode::Working,
             pdf_swipe_ratio: 0.5,
+            diff_only_changes: false,
+            active_diff_change: 0,
+            scroll_to_diff_row: None,
             pdf_tex_key: String::new(),
             pdf_page_textures: BTreeMap::new(),
             pdf_base_textures: BTreeMap::new(),

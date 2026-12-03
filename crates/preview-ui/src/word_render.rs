@@ -6,7 +6,7 @@
 //! - Proportional merged-cell tables (`col_span`, `v_merge_continue`, academic three-line borders)
 //! - Footnotes rendered below a crisp footer rule.
 
-use craft_preview::{RichInline, RichSpan, RichTable, TextAlign, WordBlock};
+use craft_preview::{RichInline, RichSpan, RichTable, TableCellDiff, TableRowDiff, TextAlign, WordBlock};
 use egui::text::LayoutJob;
 use egui::{Align, Color32, CornerRadius, FontId, Frame, Margin, Pos2, Rect, RichText, Sense, Stroke, TextFormat, Ui, Vec2};
 
@@ -71,7 +71,7 @@ pub fn show_word_reader(
     });
 }
 
-fn show_word_block(ui: &mut Ui, idx: usize, block: &WordBlock, inner_w: f32, state: &mut PreviewViewState, theme: &PreviewTheme) {
+pub(crate) fn show_word_block(ui: &mut Ui, idx: usize, block: &WordBlock, inner_w: f32, state: &mut PreviewViewState, theme: &PreviewTheme) {
     match block {
         WordBlock::Heading { level, text, align } => {
             if idx > 0 {
@@ -377,30 +377,50 @@ fn adjust_doc_color_for_theme(c: Color32, theme: &PreviewTheme) -> Color32 {
     if lum < 45.0 { theme.text } else { c }
 }
 
+/// Optional per-row and per-cell diff highlights for [`show_rich_table_with_diff`].
+#[derive(Clone, Copy, Debug)]
+pub struct TableDiffOverlay<'a> {
+    pub row_status: &'a [TableRowDiff],
+    pub cell_status: &'a [Vec<TableCellDiff>],
+    pub is_new_side: bool,
+}
+
 /// Renders a proportional merged-cell [`RichTable`] supporting academic three-line and grid borders.
-pub fn show_rich_table(ui: &mut Ui, _table_idx: usize, table: &RichTable, max_w: f32, theme: &PreviewTheme) {
+pub fn show_rich_table(ui: &mut Ui, table_idx: usize, table: &RichTable, max_w: f32, theme: &PreviewTheme) {
+    show_rich_table_with_diff(ui, table_idx, table, max_w, theme, None);
+}
+
+/// Renders a proportional merged-cell [`RichTable`] with optional cell-level visual diff tinting.
+pub fn show_rich_table_with_diff(
+    ui: &mut Ui,
+    _table_idx: usize,
+    table: &RichTable,
+    max_w: f32,
+    theme: &PreviewTheme,
+    diff: Option<TableDiffOverlay<'_>>,
+) {
     let n_cols = table.grid_weights.len();
     if n_cols == 0 || table.rows.is_empty() {
         return;
     }
 
-    let table_w = max_w.max(240.0);
-    let col_ws: Vec<f32> = table.grid_weights.iter().map(|w| (w * table_w).max(32.0)).collect();
-    let total_w: f32 = col_ws.iter().sum::<f32>().min(table_w);
-    let scale = if total_w > 0.0 { table_w / col_ws.iter().sum::<f32>() } else { 1.0 };
+    let table_w = max_w.max(200.0);
+    let col_ws: Vec<f32> = table.grid_weights.iter().map(|w| (w * table_w).max(28.0)).collect();
+    let sum_w: f32 = col_ws.iter().sum();
+    let scale = if sum_w > 0.0 { table_w / sum_w } else { 1.0 };
     let col_ws: Vec<f32> = col_ws.iter().map(|w| w * scale).collect();
 
-    // Pre-measure every row height with wrapped text galleys.
     let mut row_heights = Vec::with_capacity(table.rows.len());
-    for row in &table.rows {
+    for (r_idx, row) in table.rows.iter().enumerate() {
         let mut max_h = 26.0f32;
         let mut g_col = 0usize;
-        for cell in row {
+        for (c_idx, cell) in row.iter().enumerate() {
             let span = cell.col_span.max(1);
             let cell_w: f32 = col_ws.iter().skip(g_col).take(span).sum::<f32>().max(24.0);
             g_col += span;
-            if !cell.v_merge_continue && !cell.text.is_empty() {
-                let g = ui.painter().layout(cell.text.clone(), FontId::proportional(11.5), theme.text, (cell_w - 14.0).max(20.0));
+            let txt = format_table_cell_text(cell.text.as_str(), diff, r_idx, c_idx);
+            if !cell.v_merge_continue && !txt.is_empty() {
+                let g = ui.painter().layout(txt, FontId::proportional(11.0), theme.text, (cell_w - 12.0).max(20.0));
                 max_h = max_h.max(g.size().y + 12.0);
             }
         }
@@ -418,7 +438,9 @@ pub fn show_rich_table(ui: &mut Ui, _table_idx: usize, table: &RichTable, max_w:
     for (r_idx, (row, &rh)) in table.rows.iter().zip(row_heights.iter()).enumerate() {
         let is_header = r_idx < table.header_rows;
         let row_rect = Rect::from_min_size(Pos2::new(rect.min.x, y), Vec2::new(table_w, rh));
-        if !table.three_line {
+        if let Some(bg) = diff_row_tint(diff, r_idx, theme) {
+            p.rect_filled(row_rect, 0.0, bg);
+        } else if !table.three_line {
             if is_header {
                 p.rect_filled(row_rect, 0.0, header_bg);
             } else if r_idx % 2 == 1 {
@@ -428,27 +450,31 @@ pub fn show_rich_table(ui: &mut Ui, _table_idx: usize, table: &RichTable, max_w:
 
         let mut x = rect.min.x;
         let mut g_col = 0usize;
-        for cell in row {
+        for (c_idx, cell) in row.iter().enumerate() {
             let span = cell.col_span.max(1);
             let cw: f32 = col_ws.iter().skip(g_col).take(span).sum::<f32>().max(24.0);
             let cell_rect = Rect::from_min_size(Pos2::new(x, y), Vec2::new(cw, rh));
 
-            if let Some([r, g, b]) = cell.shading {
+            let cell_diff_colors = diff_cell_colors(diff, r_idx, c_idx, theme);
+            if let Some((bg, _)) = cell_diff_colors {
+                p.rect_filled(cell_rect, 0.0, bg);
+            } else if let Some([r, g, b]) = cell.shading {
                 let shade = Color32::from_rgb(r, g, b);
                 p.rect_filled(cell_rect, 0.0, if theme.is_dark { shade.gamma_multiply(0.35) } else { shade });
             }
 
-            if !cell.v_merge_continue && !cell.text.is_empty() {
-                let fg = if is_header { theme.text } else { theme.text_sec };
-                let g = p.layout(cell.text.clone(), FontId::proportional(11.5), fg, (cw - 14.0).max(20.0));
+            let txt = format_table_cell_text(cell.text.as_str(), diff, r_idx, c_idx);
+            if !cell.v_merge_continue && !txt.is_empty() {
+                let fg = cell_diff_colors.map(|(_, f)| f).unwrap_or(if is_header { theme.text } else { theme.text_sec });
+                let g = p.layout(txt, FontId::proportional(11.0), fg, (cw - 12.0).max(20.0));
                 let tx = match cell.align {
                     TextAlign::Center => cell_rect.center().x - g.size().x * 0.5,
-                    TextAlign::Right => cell_rect.max.x - g.size().x - 7.0,
-                    TextAlign::Left | TextAlign::Justify => cell_rect.min.x + 7.0,
+                    TextAlign::Right => cell_rect.max.x - g.size().x - 6.0,
+                    TextAlign::Left | TextAlign::Justify => cell_rect.min.x + 6.0,
                 };
                 let ty = cell_rect.center().y - g.size().y * 0.5;
                 p.galley(Pos2::new(tx, ty), g.clone(), fg);
-                if cell.bold || is_header {
+                if cell.bold || is_header || cell_diff_colors.is_some() {
                     p.galley(Pos2::new(tx + 0.35, ty), g, fg);
                 }
             }
@@ -461,7 +487,6 @@ pub fn show_rich_table(ui: &mut Ui, _table_idx: usize, table: &RichTable, max_w:
             g_col += span;
         }
 
-        // Row horizontal rules
         if table.three_line {
             if r_idx + 1 == table.header_rows {
                 p.line_segment([row_rect.left_bottom(), row_rect.right_bottom()], Stroke::new(1.0, theme.text_sec));
@@ -479,6 +504,63 @@ pub fn show_rich_table(ui: &mut Ui, _table_idx: usize, table: &RichTable, max_w:
         p.line_segment([rect.left_bottom(), rect.right_bottom()], heavy);
     } else {
         p.rect_stroke(rect, CornerRadius::same(4), Stroke::new(1.0, theme.border), egui::StrokeKind::Inside);
+    }
+}
+
+fn format_table_cell_text(base: &str, diff: Option<TableDiffOverlay<'_>>, r_idx: usize, c_idx: usize) -> String {
+    let Some(ov) = diff else {
+        return base.to_owned();
+    };
+    if ov.is_new_side
+        && let Some(TableCellDiff::Modified { delta: Some(d), .. }) = ov.cell_status.get(r_idx).and_then(|r| r.get(c_idx))
+        && d.abs() > 1e-6
+    {
+        let sign = if *d >= 0.0 { "+" } else { "" };
+        let formatted = format!("{d:.3}").trim_end_matches('0').trim_end_matches('.').to_owned();
+        return format!("{base} ({sign}{formatted})");
+    }
+    base.to_owned()
+}
+
+fn diff_row_tint(diff: Option<TableDiffOverlay<'_>>, r_idx: usize, theme: &PreviewTheme) -> Option<Color32> {
+    let ov = diff?;
+    match ov.row_status.get(r_idx)? {
+        TableRowDiff::Added => Some(if theme.is_dark { Color32::from_rgb(0x13, 0x38, 0x24) } else { Color32::from_rgb(0xEC, 0xFD, 0xF5) }),
+        TableRowDiff::Removed => Some(if theme.is_dark { Color32::from_rgb(0x3F, 0x16, 0x16) } else { Color32::from_rgb(0xFE, 0xF2, 0xF2) }),
+        TableRowDiff::Same | TableRowDiff::Modified => None,
+    }
+}
+
+fn diff_cell_colors(diff: Option<TableDiffOverlay<'_>>, r_idx: usize, c_idx: usize, theme: &PreviewTheme) -> Option<(Color32, Color32)> {
+    let ov = diff?;
+    let status = ov.cell_status.get(r_idx)?.get(c_idx)?;
+    match status {
+        TableCellDiff::Same => None,
+        TableCellDiff::Added => Some(if theme.is_dark {
+            (Color32::from_rgb(0x14, 0x45, 0x29), Color32::from_rgb(0x86, 0xEF, 0xAC))
+        } else {
+            (Color32::from_rgb(0xDC, 0xFC, 0xE7), Color32::from_rgb(0x15, 0x80, 0x3D))
+        }),
+        TableCellDiff::Removed => Some(if theme.is_dark {
+            (Color32::from_rgb(0x4C, 0x1A, 0x1A), Color32::from_rgb(0xFC, 0xA5, 0xA5))
+        } else {
+            (Color32::from_rgb(0xFE, 0xE2, 0xE2), Color32::from_rgb(0xB9, 0x1C, 0x1C))
+        }),
+        TableCellDiff::Modified { .. } => {
+            if ov.is_new_side {
+                Some(if theme.is_dark {
+                    (Color32::from_rgb(0x14, 0x45, 0x29), Color32::from_rgb(0x86, 0xEF, 0xAC))
+                } else {
+                    (Color32::from_rgb(0xDC, 0xFC, 0xE7), Color32::from_rgb(0x15, 0x80, 0x3D))
+                })
+            } else {
+                Some(if theme.is_dark {
+                    (Color32::from_rgb(0x4C, 0x1A, 0x1A), Color32::from_rgb(0xFC, 0xA5, 0xA5))
+                } else {
+                    (Color32::from_rgb(0xFE, 0xE2, 0xE2), Color32::from_rgb(0xB9, 0x1C, 0x1C))
+                })
+            }
+        }
     }
 }
 
