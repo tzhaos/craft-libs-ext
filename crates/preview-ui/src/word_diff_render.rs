@@ -5,7 +5,7 @@
 //! highlights, AST-level 2D math symbol highlights, OOXML chart `+Δ` badges, cell-level
 //! academic table diffs, and diagonal hatched alignment spacers.
 
-use craft_preview::{AlignedBlockDiff, BlockDiffDetail, ChangeCategory, ChartVisualDiff, DiffWordSpan, WordBlock, WordVisualDiff};
+use craft_preview::{AlignedBlockDiff, BlockDiffDetail, ChartVisualDiff, DiffWordSpan, WordBlock, WordVisualDiff};
 use egui::text::LayoutJob;
 use egui::{Color32, CornerRadius, FontId, Frame, Margin, Pos2, Rect, RichText, Sense, Stroke, TextFormat, Ui, Vec2};
 
@@ -48,10 +48,12 @@ pub fn show_word_visual_diff_with_meta(
             let avail_w = ui.available_width();
             let sheet_w = (avail_w - 36.0).clamp(560.0, 1260.0);
             let side_pad = ((avail_w - sheet_w) * 0.5).max(12.0);
-            let col_w = ((sheet_w - 1.0) * 0.5).max(240.0);
+            let ratio = state.diff_split_ratio.clamp(0.25, 0.75);
+            let left_w = ((sheet_w - 1.0) * ratio).clamp(200.0, (sheet_w - 201.0).max(200.0));
+            let right_w = (sheet_w - 1.0 - left_w).max(200.0);
 
             ui.add_space(14.0);
-            ui.horizontal(|ui| {
+            let sheet_resp = ui.horizontal(|ui| {
                 ui.add_space(side_pad);
                 let paper_bg = if theme.is_dark { theme.card_bg } else { Color32::WHITE };
                 Frame::new()
@@ -64,11 +66,13 @@ pub fn show_word_visual_diff_with_meta(
                             ui.set_width(sheet_w);
                             ui.spacing_mut().item_spacing.y = 0.0;
 
-                            show_pane_headers(ui, col_w, meta, theme, labels);
-                            show_aligned_rows(ui, diff, col_w, state, theme, labels);
+                            show_pane_headers(ui, left_w, right_w, meta, theme, labels);
+                            show_aligned_rows(ui, diff, left_w, right_w, state, theme, labels);
                         });
-                    });
+                    })
+                    .response
             });
+            interact_center_splitter(ui, sheet_resp.inner.rect, left_w, &mut state.diff_split_ratio, theme);
             ui.add_space(24.0);
         });
     });
@@ -78,9 +82,6 @@ pub fn show_word_visual_diff_with_meta(
 }
 
 fn show_change_summary_bar(ui: &mut Ui, diff: &WordVisualDiff, state: &mut PreviewViewState, theme: &PreviewTheme, labels: &PreviewLabels<'_>) {
-    let filtered_indices: Vec<usize> =
-        diff.changes.iter().enumerate().filter(|(_, c)| category_matches_filter(c.category, state.diff_category_filter)).map(|(i, _)| i).collect();
-
     Frame::new().fill(theme.sidebar_bg).inner_margin(Margin::symmetric(14, 6)).show(ui, |ui| {
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = Vec2::new(6.0, 4.0);
@@ -95,40 +96,15 @@ fn show_change_summary_bar(ui: &mut Ui, diff: &WordVisualDiff, state: &mut Previ
                 summary_chip(ui, &format!("−{}", diff.removed_count), del_fg(theme), del_bg(theme));
             }
 
-            // FigCraft v4 clickable category filter pills
-            let cat_specs = [
-                (ChangeCategory::Equation, diff.equation_changes, labels.diff_equations),
-                (ChangeCategory::Chart, diff.chart_changes, labels.diff_charts),
-                (ChangeCategory::Table, diff.table_changes, labels.diff_tables),
-                (ChangeCategory::Image, diff.image_changes, labels.diff_figures),
-                (ChangeCategory::Paragraph, diff.text_changes, labels.diff_paragraphs),
-            ];
-            for (cat, count, name) in cat_specs {
-                if count > 0 {
-                    let active = state.diff_category_filter == Some(cat);
-                    if category_filter_pill(ui, &format!("{count} {name}"), active, theme) {
-                        state.diff_category_filter = if active { None } else { Some(cat) };
-                        if let Some((idx, ch)) =
-                            diff.changes.iter().enumerate().find(|(_, c)| category_matches_filter(c.category, state.diff_category_filter))
-                        {
-                            state.active_diff_change = idx;
-                            state.scroll_to_diff_row = Some(ch.row_index);
-                        }
-                    }
-                }
-            }
-
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
-                if !filtered_indices.is_empty() {
-                    let pos = filtered_indices.iter().position(|&i| i == state.active_diff_change).unwrap_or(0);
-                    let step = segmented_stepper(ui, pos + 1, filtered_indices.len(), theme);
+                if !diff.changes.is_empty() {
+                    let step = segmented_stepper(ui, state.active_diff_change + 1, diff.changes.len(), theme);
                     if step != 0 {
-                        let len = filtered_indices.len();
-                        let next_pos = if step > 0 { (pos + 1) % len } else { (pos + len - 1) % len };
-                        let target_idx = filtered_indices[next_pos];
-                        state.active_diff_change = target_idx;
-                        state.scroll_to_diff_row = Some(diff.changes[target_idx].row_index);
+                        let len = diff.changes.len();
+                        state.active_diff_change =
+                            if step > 0 { (state.active_diff_change + 1) % len } else { (state.active_diff_change + len - 1) % len };
+                        state.scroll_to_diff_row = Some(diff.changes[state.active_diff_change].row_index);
                     }
                 }
                 if toggle_pill(ui, labels.changes_only, state.diff_only_changes, theme) {
@@ -141,22 +117,32 @@ fn show_change_summary_bar(ui: &mut Ui, diff: &WordVisualDiff, state: &mut Previ
     ui.painter().rect_filled(div_r, 0.0, theme.divider);
 }
 
-fn category_matches_filter(cat: ChangeCategory, filter: Option<ChangeCategory>) -> bool {
-    match filter {
-        None => true,
-        Some(ChangeCategory::Paragraph) => matches!(cat, ChangeCategory::Paragraph | ChangeCategory::Heading | ChangeCategory::Other),
-        Some(f) => cat == f,
+pub(crate) fn interact_center_splitter(ui: &Ui, card_rect: Rect, left_w: f32, ratio: &mut f32, theme: &PreviewTheme) {
+    let mid_x = card_rect.min.x + left_w;
+    let hit = Rect::from_min_max(Pos2::new(mid_x - 4.0, card_rect.min.y), Pos2::new(mid_x + 5.0, card_rect.max.y));
+    let mut resp = ui.interact(hit, ui.scope_id().with("craft_diff_center_splitter"), Sense::click_and_drag());
+    if resp.hovered() || resp.dragged() {
+        resp = resp.on_hover_cursor(egui::CursorIcon::ResizeHorizontal);
+        ui.painter().line_segment([Pos2::new(mid_x + 0.5, card_rect.min.y), Pos2::new(mid_x + 0.5, card_rect.max.y)], Stroke::new(2.0, theme.accent));
+    }
+    if resp.double_clicked() {
+        *ratio = 0.5;
+    } else if resp.dragged()
+        && let Some(pos) = resp.interact_pointer_pos()
+    {
+        let usable_w = (card_rect.width() - 1.0).max(1.0);
+        *ratio = ((pos.x - card_rect.min.x) / usable_w).clamp(0.25, 0.75);
     }
 }
 
-pub(crate) fn show_pane_headers(ui: &mut Ui, col_w: f32, meta: DiffPaneMeta, theme: &PreviewTheme, labels: &PreviewLabels<'_>) {
+pub(crate) fn show_pane_headers(ui: &mut Ui, left_w: f32, right_w: f32, meta: DiffPaneMeta, theme: &PreviewTheme, labels: &PreviewLabels<'_>) {
     let hdr_bg = theme.sidebar_bg;
-    let total_w = col_w * 2.0 + 1.0;
+    let total_w = left_w + right_w + 1.0;
     let (r, _) = ui.allocate_exact_size(Vec2::new(total_w, 28.0), Sense::hover());
     let p = ui.painter();
     p.rect_filled(r, CornerRadius { nw: 8, ne: 8, sw: 0, se: 0 }, hdr_bg);
 
-    let mid_x = r.min.x + col_w;
+    let mid_x = r.min.x + left_w;
     p.line_segment([Pos2::new(mid_x, r.min.y), Pos2::new(mid_x, r.max.y)], Stroke::new(1.0, theme.divider));
     p.line_segment([r.left_bottom(), r.right_bottom()], Stroke::new(1.0, theme.divider));
 
@@ -186,24 +172,27 @@ pub(crate) fn show_pane_headers(ui: &mut Ui, col_w: f32, meta: DiffPaneMeta, the
     }
 }
 
-fn show_aligned_rows(ui: &mut Ui, diff: &WordVisualDiff, col_w: f32, state: &mut PreviewViewState, theme: &PreviewTheme, labels: &PreviewLabels<'_>) {
+fn show_aligned_rows(
+    ui: &mut Ui,
+    diff: &WordVisualDiff,
+    left_w: f32,
+    right_w: f32,
+    state: &mut PreviewViewState,
+    theme: &PreviewTheme,
+    labels: &PreviewLabels<'_>,
+) {
     let active_row_idx = diff.changes.get(state.active_diff_change).map(|c| c.row_index);
     let total_changes = diff.changes.len();
+    let total_w = left_w + right_w + 1.0;
     let mut skipped_unchanged = 0usize;
 
     for (row_idx, row) in diff.rows.iter().enumerate() {
-        let hidden = match row {
-            AlignedBlockDiff::Unchanged(_) => state.diff_only_changes || state.diff_category_filter.is_some(),
-            AlignedBlockDiff::Added { item, .. } | AlignedBlockDiff::Removed { item, .. } | AlignedBlockDiff::Modified { item, .. } => {
-                !category_matches_filter(item.category, state.diff_category_filter)
-            }
-        };
-        if hidden {
+        if state.diff_only_changes && matches!(row, AlignedBlockDiff::Unchanged(_)) {
             skipped_unchanged += 1;
             continue;
         }
         if skipped_unchanged > 0 {
-            show_collapsed_unchanged_bar(ui, col_w * 2.0 + 1.0, skipped_unchanged, state, theme, labels);
+            show_collapsed_unchanged_bar(ui, total_w, skipped_unchanged, state, theme, labels);
             skipped_unchanged = 0;
         }
 
@@ -212,7 +201,7 @@ fn show_aligned_rows(ui: &mut Ui, diff: &WordVisualDiff, col_w: f32, state: &mut
         } else {
             None
         };
-        let row_rect = show_single_aligned_row(ui, row_idx, row, col_w, focus_badge.as_deref(), state, theme);
+        let row_rect = show_single_aligned_row(ui, row_idx, row, [left_w, right_w], focus_badge.as_deref(), state, theme);
 
         if state.scroll_to_diff_row == Some(row_idx) {
             ui.scroll_to_rect(row_rect, Some(egui::Align::Center));
@@ -220,7 +209,7 @@ fn show_aligned_rows(ui: &mut Ui, diff: &WordVisualDiff, col_w: f32, state: &mut
     }
 
     if skipped_unchanged > 0 {
-        show_collapsed_unchanged_bar(ui, col_w * 2.0 + 1.0, skipped_unchanged, state, theme, labels);
+        show_collapsed_unchanged_bar(ui, total_w, skipped_unchanged, state, theme, labels);
     }
 }
 
@@ -249,14 +238,16 @@ fn show_single_aligned_row(
     ui: &mut Ui,
     row_idx: usize,
     row: &AlignedBlockDiff,
-    col_w: f32,
+    col_widths: [f32; 2],
     focus_badge: Option<&str>,
     state: &mut PreviewViewState,
     theme: &PreviewTheme,
 ) -> Rect {
+    let [left_w, right_w] = col_widths;
     let inner_pad_x = 18.0;
     let inner_pad_y = 10.0;
-    let content_w = (col_w - inner_pad_x * 2.0).max(160.0);
+    let left_content_w = (left_w - inner_pad_x * 2.0).max(140.0);
+    let right_content_w = (right_w - inner_pad_x * 2.0).max(140.0);
 
     let (left_tint, right_tint, left_bar, right_bar) = match row {
         AlignedBlockDiff::Unchanged(_) => (Color32::TRANSPARENT, Color32::TRANSPARENT, None, None),
@@ -273,19 +264,19 @@ fn show_single_aligned_row(
 
         // Left pane (Baseline / Old)
         let left_r = ui
-            .allocate_ui_with_layout(Vec2::new(col_w, 0.0), egui::Layout::top_down(egui::Align::Min), |ui| {
-                ui.set_max_width(col_w);
+            .allocate_ui_with_layout(Vec2::new(left_w, 0.0), egui::Layout::top_down(egui::Align::Min), |ui| {
+                ui.set_max_width(left_w);
                 Frame::new().inner_margin(Margin::symmetric(inner_pad_x as i8, inner_pad_y as i8)).show(ui, |ui| {
-                    ui.set_width(content_w);
-                    ui.set_max_width(content_w);
+                    ui.set_width(left_content_w);
+                    ui.set_max_width(left_content_w);
                     match row {
-                        AlignedBlockDiff::Unchanged(blk) => show_word_block(ui, row_idx * 2, blk, content_w, state, theme),
-                        AlignedBlockDiff::Removed { old, .. } => show_word_block(ui, row_idx * 2, old, content_w, state, theme),
+                        AlignedBlockDiff::Unchanged(blk) => show_word_block(ui, row_idx * 2, blk, left_content_w, state, theme),
+                        AlignedBlockDiff::Removed { old, .. } => show_word_block(ui, row_idx * 2, old, left_content_w, state, theme),
                         AlignedBlockDiff::Added { .. } => {
-                            ui.allocate_space(Vec2::new(content_w, 24.0));
+                            ui.allocate_space(Vec2::new(left_content_w, 24.0));
                         }
                         AlignedBlockDiff::Modified { old, detail, .. } => {
-                            show_modified_block_side(ui, row_idx * 2, old, detail, false, content_w, state, theme);
+                            show_modified_block_side(ui, row_idx * 2, old, detail, false, left_content_w, state, theme);
                         }
                     }
                 });
@@ -297,19 +288,19 @@ fn show_single_aligned_row(
 
         // Right pane (Working / New)
         let right_r = ui
-            .allocate_ui_with_layout(Vec2::new(col_w, 0.0), egui::Layout::top_down(egui::Align::Min), |ui| {
-                ui.set_max_width(col_w);
+            .allocate_ui_with_layout(Vec2::new(right_w, 0.0), egui::Layout::top_down(egui::Align::Min), |ui| {
+                ui.set_max_width(right_w);
                 Frame::new().inner_margin(Margin::symmetric(inner_pad_x as i8, inner_pad_y as i8)).show(ui, |ui| {
-                    ui.set_width(content_w);
-                    ui.set_max_width(content_w);
+                    ui.set_width(right_content_w);
+                    ui.set_max_width(right_content_w);
                     match row {
-                        AlignedBlockDiff::Unchanged(blk) => show_word_block(ui, row_idx * 2 + 1, blk, content_w, state, theme),
+                        AlignedBlockDiff::Unchanged(blk) => show_word_block(ui, row_idx * 2 + 1, blk, right_content_w, state, theme),
                         AlignedBlockDiff::Removed { .. } => {
-                            ui.allocate_space(Vec2::new(content_w, 24.0));
+                            ui.allocate_space(Vec2::new(right_content_w, 24.0));
                         }
-                        AlignedBlockDiff::Added { new, .. } => show_word_block(ui, row_idx * 2 + 1, new, content_w, state, theme),
+                        AlignedBlockDiff::Added { new, .. } => show_word_block(ui, row_idx * 2 + 1, new, right_content_w, state, theme),
                         AlignedBlockDiff::Modified { new, detail, .. } => {
-                            show_modified_block_side(ui, row_idx * 2 + 1, new, detail, true, content_w, state, theme);
+                            show_modified_block_side(ui, row_idx * 2 + 1, new, detail, true, right_content_w, state, theme);
                         }
                     }
                 });
@@ -321,8 +312,8 @@ fn show_single_aligned_row(
     });
 
     let full_h = resp.inner.height().max(32.0);
-    let left_rect = Rect::from_min_size(row_start, Vec2::new(col_w, full_h));
-    let right_rect = Rect::from_min_size(Pos2::new(row_start.x + col_w + 1.0, row_start.y), Vec2::new(col_w, full_h));
+    let left_rect = Rect::from_min_size(row_start, Vec2::new(left_w, full_h));
+    let right_rect = Rect::from_min_size(Pos2::new(row_start.x + left_w + 1.0, row_start.y), Vec2::new(right_w, full_h));
     let row_rect = left_rect.union(right_rect);
 
     // Paint background tints, hatched alignment spacers, gutter bars, and center divider behind content.
@@ -344,7 +335,7 @@ fn show_single_aligned_row(
     if let Some(c) = right_bar {
         bg_shapes.push(egui::Shape::rect_filled(Rect::from_min_size(right_rect.min, Vec2::new(3.0, full_h)), 0.0, c));
     }
-    let mid_x = row_start.x + col_w;
+    let mid_x = row_start.x + left_w;
     bg_shapes.push(egui::Shape::line_segment([Pos2::new(mid_x, row_rect.min.y), Pos2::new(mid_x, row_rect.max.y)], Stroke::new(1.0, theme.divider)));
     bg_shapes
         .push(egui::Shape::line_segment([row_rect.left_bottom(), row_rect.right_bottom()], Stroke::new(1.0, theme.divider.gamma_multiply(0.55))));
@@ -511,21 +502,6 @@ pub(crate) fn summary_chip(ui: &mut Ui, label: &str, fg: Color32, bg: Color32) {
     let (r, _) = ui.allocate_exact_size(Vec2::new(g.size().x + 12.0, 22.0), Sense::hover());
     ui.painter().rect_filled(r, CornerRadius::same(5), bg);
     ui.painter().galley(Pos2::new(r.center().x - g.size().x * 0.5, r.center().y - g.size().y * 0.5), g, fg);
-}
-
-fn category_filter_pill(ui: &mut Ui, label: &str, active: bool, theme: &PreviewTheme) -> bool {
-    let fg = if active { Color32::WHITE } else { theme.text_sec };
-    let g = ui.painter().layout_no_wrap(label.to_owned(), FontId::proportional(11.0), fg);
-    let (r, resp) = ui.allocate_exact_size(Vec2::new(g.size().x + 14.0, 22.0), Sense::click());
-    let p = ui.painter();
-    if active {
-        p.rect_filled(r, CornerRadius::same(5), theme.accent);
-    } else {
-        p.rect_filled(r, CornerRadius::same(5), if resp.hovered() { theme.hover_bg } else { theme.card_bg });
-        p.rect_stroke(r, CornerRadius::same(5), Stroke::new(1.0, theme.border), egui::StrokeKind::Inside);
-    }
-    p.galley(Pos2::new((r.center().x - g.size().x * 0.5).round(), (r.center().y - g.size().y * 0.5).round()), g, fg);
-    resp.clicked()
 }
 
 pub(crate) fn toggle_pill(ui: &mut Ui, label: &str, active: bool, theme: &PreviewTheme) -> bool {

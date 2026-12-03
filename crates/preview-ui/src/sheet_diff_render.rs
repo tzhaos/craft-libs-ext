@@ -20,8 +20,7 @@ pub fn show_sheet_visual_diff(ui: &mut Ui, diff: &SheetVisualDiff, state: &mut P
         state.active_sheet = 0;
     }
 
-    show_sheet_summary_bar(ui, diff, state, theme, labels);
-    show_sheet_tab_bar(ui, diff, state, theme, labels);
+    show_sheet_top_bar(ui, diff, state, theme, labels);
 
     let tab = &diff.sheets[state.active_sheet];
     Frame::new().fill(theme.stage_bg).inner_margin(Margin::same(0)).show(ui, |ui| {
@@ -39,7 +38,7 @@ pub fn show_sheet_visual_diff(ui: &mut Ui, diff: &SheetVisualDiff, state: &mut P
     });
 }
 
-fn show_sheet_summary_bar(ui: &mut Ui, diff: &SheetVisualDiff, state: &mut PreviewViewState, theme: &PreviewTheme, labels: &PreviewLabels<'_>) {
+fn show_sheet_top_bar(ui: &mut Ui, diff: &SheetVisualDiff, state: &mut PreviewViewState, theme: &PreviewTheme, labels: &PreviewLabels<'_>) {
     let added_rows: usize = diff.sheets.iter().map(|s| s.added_rows).sum();
     let removed_rows: usize = diff.sheets.iter().map(|s| s.removed_rows).sum();
 
@@ -56,33 +55,7 @@ fn show_sheet_summary_bar(ui: &mut Ui, diff: &SheetVisualDiff, state: &mut Previ
                 summary_chip(ui, &format!("−{removed_rows}"), del_fg(theme), del_bg(theme));
             }
 
-            let mut cats = Vec::new();
-            if diff.total_changed_cells > 0 {
-                cats.push(format!("{} {}", diff.total_changed_cells, labels.diff_values));
-            }
-            if diff.total_formula_changes > 0 {
-                cats.push(format!("{} {}", diff.total_formula_changes, labels.diff_formulas));
-            }
-            if !cats.is_empty() {
-                ui.add_space(4.0);
-                ui.label(RichText::new(cats.join("  ·  ")).size(11.0).color(theme.text_sec));
-            }
-
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if toggle_pill(ui, labels.changes_only, state.diff_only_changes, theme) {
-                    state.diff_only_changes = !state.diff_only_changes;
-                }
-            });
-        });
-    });
-    let (div_r, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 1.0), Sense::hover());
-    ui.painter().rect_filled(div_r, 0.0, theme.divider);
-}
-
-fn show_sheet_tab_bar(ui: &mut Ui, diff: &SheetVisualDiff, state: &mut PreviewViewState, theme: &PreviewTheme, labels: &PreviewLabels<'_>) {
-    Frame::new().fill(theme.card_bg).inner_margin(Margin::symmetric(14, 6)).show(ui, |ui| {
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing = Vec2::new(6.0, 4.0);
+            ui.add_space(4.0);
             for (idx, sh) in diff.sheets.iter().enumerate() {
                 let selected = idx == state.active_sheet;
                 let badge = match sh.status {
@@ -97,7 +70,11 @@ fn show_sheet_tab_bar(ui: &mut Ui, diff: &SheetVisualDiff, state: &mut PreviewVi
             }
 
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
                 show_values_formulas_toggle(ui, &mut state.sheet_show_formulas, theme, labels);
+                if toggle_pill(ui, labels.changes_only, state.diff_only_changes, theme) {
+                    state.diff_only_changes = !state.diff_only_changes;
+                }
             });
         });
     });

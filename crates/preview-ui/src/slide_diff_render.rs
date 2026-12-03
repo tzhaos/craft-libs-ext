@@ -8,7 +8,8 @@ use egui::{Color32, CornerRadius, FontId, Frame, Margin, Pos2, Rect, RichText, S
 
 use crate::slide_render::{SlideCanvasDiff, paint_slide_canvas_with_diff};
 use crate::word_diff_render::{
-    DiffPaneMeta, add_bg, add_fg, add_tint, del_bg, del_fg, del_tint, mod_bg, mod_fg, push_hatched_shapes, show_pane_headers, summary_chip,
+    DiffPaneMeta, add_bg, add_fg, add_tint, del_bg, del_fg, del_tint, interact_center_splitter, mod_bg, mod_fg, push_hatched_shapes,
+    show_pane_headers, summary_chip,
 };
 use crate::{PreviewLabels, PreviewTheme, PreviewViewState, segmented_stepper};
 
@@ -31,8 +32,7 @@ pub fn show_pptx_visual_diff(
         state.active_slide = 0;
     }
 
-    show_pptx_summary_bar(ui, diff, state, theme, labels);
-    show_slide_selector_strip(ui, diff, state, theme, labels);
+    show_pptx_top_bar(ui, diff, state, theme, labels);
 
     let slide_diff = &diff.slides[state.active_slide];
     Frame::new().fill(theme.stage_bg).inner_margin(Margin::same(0)).show(ui, |ui| {
@@ -41,10 +41,12 @@ pub fn show_pptx_visual_diff(
             let avail_w = ui.available_width();
             let sheet_w = (avail_w - 36.0).clamp(620.0, 1280.0);
             let side_pad = ((avail_w - sheet_w) * 0.5).max(12.0);
-            let col_w = ((sheet_w - 1.0) * 0.5).max(280.0);
+            let ratio = state.diff_split_ratio.clamp(0.25, 0.75);
+            let left_w = ((sheet_w - 1.0) * ratio).clamp(220.0, (sheet_w - 221.0).max(220.0));
+            let right_w = (sheet_w - 1.0 - left_w).max(220.0);
 
             ui.add_space(14.0);
-            ui.horizontal(|ui| {
+            let card_resp = ui.horizontal(|ui| {
                 ui.add_space(side_pad);
                 let card_bg = if theme.is_dark { theme.card_bg } else { Color32::WHITE };
                 Frame::new()
@@ -57,11 +59,13 @@ pub fn show_pptx_visual_diff(
                             ui.set_width(sheet_w);
                             ui.spacing_mut().item_spacing.y = 0.0;
 
-                            show_pane_headers(ui, col_w, meta, theme, labels);
-                            show_dual_slide_canvases(ui, slide_diff, col_w, state, theme);
+                            show_pane_headers(ui, left_w, right_w, meta, theme, labels);
+                            show_dual_slide_canvases(ui, slide_diff, left_w, right_w, state, theme);
                         });
-                    });
+                    })
+                    .response
             });
+            interact_center_splitter(ui, card_resp.inner.rect, left_w, &mut state.diff_split_ratio, theme);
 
             if !slide_diff.element_changes.is_empty() {
                 ui.add_space(14.0);
@@ -75,7 +79,7 @@ pub fn show_pptx_visual_diff(
     });
 }
 
-fn show_pptx_summary_bar(ui: &mut Ui, diff: &PptxVisualDiff, state: &mut PreviewViewState, theme: &PreviewTheme, labels: &PreviewLabels<'_>) {
+fn show_pptx_top_bar(ui: &mut Ui, diff: &PptxVisualDiff, state: &mut PreviewViewState, theme: &PreviewTheme, labels: &PreviewLabels<'_>) {
     let changed_slides: Vec<usize> =
         diff.slides.iter().enumerate().filter(|(_, s)| s.status != ElementDiffStatus::Unchanged).map(|(i, _)| i).collect();
 
@@ -92,23 +96,18 @@ fn show_pptx_summary_bar(ui: &mut Ui, diff: &PptxVisualDiff, state: &mut Preview
                 summary_chip(ui, &format!("−{}", diff.removed_slides), del_fg(theme), del_bg(theme));
             }
 
-            let mut cats = Vec::new();
-            let total_changed_slides = diff.added_slides + diff.modified_slides + diff.removed_slides;
-            if total_changed_slides > 0 {
-                cats.push(format!("{total_changed_slides} {}", labels.diff_slides));
-            }
-            if diff.chart_changes > 0 {
-                cats.push(format!("{} {}", diff.chart_changes, labels.diff_charts));
-            }
-            if diff.table_changes > 0 {
-                cats.push(format!("{} {}", diff.table_changes, labels.diff_tables));
-            }
-            if diff.text_changes > 0 {
-                cats.push(format!("{} {}", diff.text_changes, labels.diff_paragraphs));
-            }
-            if !cats.is_empty() {
-                ui.add_space(4.0);
-                ui.label(RichText::new(cats.join("  ·  ")).size(11.0).color(theme.text_sec));
+            ui.add_space(4.0);
+            for (idx, s) in diff.slides.iter().enumerate() {
+                let selected = idx == state.active_slide;
+                let badge = match s.status {
+                    ElementDiffStatus::Added => Some(("+", add_fg(theme))),
+                    ElementDiffStatus::Removed => Some(("−", del_fg(theme))),
+                    ElementDiffStatus::Modified => Some(("M", mod_fg(theme))),
+                    ElementDiffStatus::Unchanged => None,
+                };
+                if slide_tab_pill(ui, &format!("{} {}", labels.slide_prefix, s.slide_number), badge, selected, theme) {
+                    state.active_slide = idx;
+                }
             }
 
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -122,28 +121,6 @@ fn show_pptx_summary_bar(ui: &mut Ui, diff: &PptxVisualDiff, state: &mut Preview
                     }
                 }
             });
-        });
-    });
-    let (div_r, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 1.0), Sense::hover());
-    ui.painter().rect_filled(div_r, 0.0, theme.divider);
-}
-
-fn show_slide_selector_strip(ui: &mut Ui, diff: &PptxVisualDiff, state: &mut PreviewViewState, theme: &PreviewTheme, labels: &PreviewLabels<'_>) {
-    Frame::new().fill(theme.card_bg).inner_margin(Margin::symmetric(14, 6)).show(ui, |ui| {
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing = Vec2::new(6.0, 4.0);
-            for (idx, s) in diff.slides.iter().enumerate() {
-                let selected = idx == state.active_slide;
-                let badge = match s.status {
-                    ElementDiffStatus::Added => Some(("+", add_fg(theme))),
-                    ElementDiffStatus::Removed => Some(("−", del_fg(theme))),
-                    ElementDiffStatus::Modified => Some(("M", mod_fg(theme))),
-                    ElementDiffStatus::Unchanged => None,
-                };
-                if slide_tab_pill(ui, &format!("{} {}", labels.slide_prefix, s.slide_number), badge, selected, theme) {
-                    state.active_slide = idx;
-                }
-            }
         });
     });
     let (div_r, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 1.0), Sense::hover());
@@ -171,18 +148,28 @@ fn slide_tab_pill(ui: &mut Ui, label: &str, badge: Option<(&str, Color32)>, sele
     resp.clicked()
 }
 
-fn show_dual_slide_canvases(ui: &mut Ui, slide_diff: &SlideVisualDiff, col_w: f32, state: &mut PreviewViewState, theme: &PreviewTheme) {
+fn show_dual_slide_canvases(
+    ui: &mut Ui,
+    slide_diff: &SlideVisualDiff,
+    left_w: f32,
+    right_w: f32,
+    state: &mut PreviewViewState,
+    theme: &PreviewTheme,
+) {
     let pad = 16.0;
-    let canvas_w = (col_w - pad * 2.0).max(220.0);
+    let left_canvas_w = (left_w - pad * 2.0).max(180.0);
+    let right_canvas_w = (right_w - pad * 2.0).max(180.0);
     let ref_slide = slide_diff.new_slide.as_ref().or(slide_diff.old_slide.as_ref());
     let aspect = ref_slide.map_or(9.0 / 16.0, |s| (s.height_pt / s.width_pt.max(1.0)).clamp(0.48, 0.8));
-    let canvas_h = canvas_w * aspect;
+    let left_canvas_h = left_canvas_w * aspect;
+    let right_canvas_h = right_canvas_w * aspect;
+    let canvas_h = left_canvas_h.max(right_canvas_h);
     let total_h = canvas_h + pad * 2.0;
-    let total_w = col_w * 2.0 + 1.0;
+    let total_w = left_w + right_w + 1.0;
 
     let (row_r, resp) = ui.allocate_exact_size(Vec2::new(total_w, total_h), Sense::hover());
-    let left_pane = Rect::from_min_size(row_r.min, Vec2::new(col_w, total_h));
-    let right_pane = Rect::from_min_size(Pos2::new(row_r.min.x + col_w + 1.0, row_r.min.y), Vec2::new(col_w, total_h));
+    let left_pane = Rect::from_min_size(row_r.min, Vec2::new(left_w, total_h));
+    let right_pane = Rect::from_min_size(Pos2::new(row_r.min.x + left_w + 1.0, row_r.min.y), Vec2::new(right_w, total_h));
     let p = ui.painter();
 
     // Subtle pane background tints for modified / added / removed slides
@@ -200,8 +187,10 @@ fn show_dual_slide_canvases(ui: &mut Ui, slide_diff: &SlideVisualDiff, col_w: f3
         ElementDiffStatus::Unchanged => {}
     }
 
-    let left_canvas = Rect::from_min_size(Pos2::new(left_pane.min.x + pad, left_pane.min.y + pad), Vec2::new(canvas_w, canvas_h));
-    let right_canvas = Rect::from_min_size(Pos2::new(right_pane.min.x + pad, right_pane.min.y + pad), Vec2::new(canvas_w, canvas_h));
+    let left_y = left_pane.center().y - left_canvas_h * 0.5;
+    let right_y = right_pane.center().y - right_canvas_h * 0.5;
+    let left_canvas = Rect::from_min_size(Pos2::new(left_pane.min.x + pad, left_y), Vec2::new(left_canvas_w, left_canvas_h));
+    let right_canvas = Rect::from_min_size(Pos2::new(right_pane.min.x + pad, right_y), Vec2::new(right_canvas_w, right_canvas_h));
 
     if let Some(old_s) = &slide_diff.old_slide {
         let ov = SlideCanvasDiff { elem_status: &slide_diff.old_elem_status, chart_diffs: &slide_diff.chart_diffs, is_new_side: false };
@@ -217,7 +206,7 @@ fn show_dual_slide_canvases(ui: &mut Ui, slide_diff: &SlideVisualDiff, col_w: f3
         paint_hatched_slide_placeholder(ui, right_canvas, "Slide Removed in Working", theme);
     }
 
-    let mid_x = row_r.min.x + col_w;
+    let mid_x = row_r.min.x + left_w;
     p.line_segment([Pos2::new(mid_x, row_r.min.y), Pos2::new(mid_x, row_r.max.y)], Stroke::new(1.0, theme.divider));
 }
 

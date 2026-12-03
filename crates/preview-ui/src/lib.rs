@@ -127,6 +127,7 @@ pub struct PreviewViewState {
     pub pdf_swipe_ratio: f32,
     pub diff_only_changes: bool,
     pub diff_category_filter: Option<ChangeCategory>,
+    pub diff_split_ratio: f32,
     pub sheet_show_formulas: bool,
     pub active_diff_change: usize,
     pub scroll_to_diff_row: Option<usize>,
@@ -149,6 +150,7 @@ impl Default for PreviewViewState {
             pdf_swipe_ratio: 0.5,
             diff_only_changes: false,
             diff_category_filter: None,
+            diff_split_ratio: 0.5,
             sheet_show_formulas: false,
             active_diff_change: 0,
             scroll_to_diff_row: None,
@@ -229,6 +231,7 @@ pub fn show_document_content(
         state.pdf_zoom = 1.0;
         state.pdf_compare_mode = PdfCompareMode::Working;
         state.diff_category_filter = None;
+        state.diff_split_ratio = 0.5;
         state.sheet_show_formulas = false;
         state.active_diff_change = 0;
         state.embedded_textures.clear();
