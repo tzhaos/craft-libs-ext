@@ -255,18 +255,27 @@ fn show_element_diff_drawer(ui: &mut Ui, slide_diff: &SlideVisualDiff, width: f3
 }
 
 fn show_element_change_row(ui: &mut Ui, ch: &SlideElementChange, theme: &PreviewTheme) {
-    let (fg, bg) = match ch.kind {
-        ChangeKind::Added => (add_fg(theme), add_bg(theme)),
-        ChangeKind::Removed => (del_fg(theme), del_bg(theme)),
-        ChangeKind::Modified => (mod_fg(theme), mod_bg(theme)),
+    let dot_col = match ch.kind {
+        ChangeKind::Added => add_fg(theme),
+        ChangeKind::Removed => del_fg(theme),
+        ChangeKind::Modified => mod_fg(theme),
     };
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = Vec2::new(8.0, 4.0);
-        summary_chip(ui, &ch.element_label, fg, bg);
+        // Linear/Xcode-style neutral hairline tag with a refined semantic indicator dot
+        let clean_lbl = ch.element_label.trim_start_matches(['+', '~', '−', ' ']);
+        let g = ui.painter().layout_no_wrap(clean_lbl.to_owned(), FontId::monospace(10.5), theme.text_sec);
+        let (r, _) = ui.allocate_exact_size(Vec2::new(g.size().x + 22.0, 21.0), Sense::hover());
+        let p = ui.painter();
+        p.rect_filled(r, CornerRadius::same(5), theme.sidebar_bg);
+        p.rect_stroke(r, CornerRadius::same(5), Stroke::new(1.0, theme.border), egui::StrokeKind::Inside);
+        p.circle_filled(Pos2::new(r.min.x + 8.5, r.center().y), 3.0, dot_col);
+        p.galley(Pos2::new(r.min.x + 15.0, (r.center().y - g.size().y * 0.5).round()), g, theme.text_sec);
+
         if !ch.old_summary.is_empty() && !ch.new_summary.is_empty() {
             ui.label(RichText::new(&ch.old_summary).size(11.5).color(del_fg(theme)).strikethrough());
             ui.label(RichText::new("→").size(11.5).color(theme.text_muted));
-            ui.label(RichText::new(&ch.new_summary).size(11.5).strong().color(add_fg(theme)));
+            ui.label(RichText::new(&ch.new_summary).size(11.5).color(add_fg(theme)));
         } else if !ch.new_summary.is_empty() {
             ui.label(RichText::new(&ch.new_summary).size(11.5).color(add_fg(theme)));
         } else if !ch.old_summary.is_empty() {

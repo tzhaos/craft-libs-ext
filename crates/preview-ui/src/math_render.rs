@@ -369,14 +369,14 @@ fn annotate_arg(nodes: &[MNode], changed: &BTreeSet<usize>, tag: &str, idx: &mut
 fn diff_run_colors(r: &MRun, theme: &PreviewTheme) -> Option<(Color32, Color32)> {
     match r.font.as_deref() {
         Some(DIFF_DEL_TAG) => Some(if theme.is_dark {
-            (Color32::from_rgb(0x6B, 0x1D, 0x1D), Color32::from_rgb(0xFC, 0xA5, 0xA5))
+            (Color32::from_rgb(0x3B, 0x1D, 0x20), Color32::from_rgb(0xDF, 0x77, 0x7A))
         } else {
-            (Color32::from_rgb(0xFE, 0xE2, 0xE2), Color32::from_rgb(0xB9, 0x1C, 0x1C))
+            (Color32::from_rgb(0xF8, 0xEC, 0xEC), Color32::from_rgb(0xA6, 0x34, 0x37))
         }),
         Some(DIFF_ADD_TAG) => Some(if theme.is_dark {
-            (Color32::from_rgb(0x14, 0x53, 0x2D), Color32::from_rgb(0x86, 0xEF, 0xAC))
+            (Color32::from_rgb(0x16, 0x33, 0x25), Color32::from_rgb(0x62, 0xBD, 0x8E))
         } else {
-            (Color32::from_rgb(0xDC, 0xFC, 0xE7), Color32::from_rgb(0x15, 0x80, 0x3D))
+            (Color32::from_rgb(0xEA, 0xF4, 0xEF), Color32::from_rgb(0x1D, 0x6B, 0x48))
         }),
         _ => None,
     }

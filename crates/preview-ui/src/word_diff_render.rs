@@ -343,17 +343,19 @@ fn show_single_aligned_row(
 
     if let Some(badge) = focus_badge {
         let p = ui.painter();
-        let accent_soft = theme.accent.gamma_multiply(0.35);
+        let accent_soft = theme.accent.gamma_multiply(0.28);
         p.line_segment([row_rect.left_top(), row_rect.right_top()], Stroke::new(1.0, accent_soft));
         p.line_segment([row_rect.left_bottom(), row_rect.right_bottom()], Stroke::new(1.0, accent_soft));
 
-        let g = p.layout_no_wrap(badge.to_owned(), FontId::proportional(9.5), Color32::WHITE);
+        let (b_fg, b_bg, b_stroke) = focus_badge_colors(theme);
+        let g = p.layout_no_wrap(badge.to_owned(), FontId::proportional(9.5), b_fg);
         let bw = g.size().x + 12.0;
-        let bh = 16.0;
+        let bh = 17.0;
         let by = if row_idx == 0 { row_rect.min.y + 4.0 } else { row_rect.min.y - bh * 0.5 };
         let br = Rect::from_min_size(Pos2::new(row_rect.max.x - bw - 10.0, by), Vec2::new(bw, bh));
-        p.rect_filled(br, CornerRadius::same(4), theme.accent);
-        p.galley(Pos2::new((br.center().x - g.size().x * 0.5).round(), (br.center().y - g.size().y * 0.5).round()), g, Color32::WHITE);
+        p.rect_filled(br, CornerRadius::same(4), b_bg);
+        p.rect_stroke(br, CornerRadius::same(4), Stroke::new(1.0, b_stroke), egui::StrokeKind::Inside);
+        p.galley(Pos2::new((br.center().x - g.size().x * 0.5).round(), (br.center().y - g.size().y * 0.5).round()), g, b_fg);
     }
 
     row_rect
@@ -468,8 +470,8 @@ fn build_word_diff_job(spans: &[DiffWordSpan], font_size: f32, bold: bool, is_ne
             font_id: FontId::proportional(if bold { font_size + 0.5 } else { font_size }),
             color: fg,
             background: if sp.changed { hl_bg } else { Color32::TRANSPARENT },
-            strikethrough: if sp.changed && !is_new_side { Stroke::new(1.0, hl_fg) } else { Stroke::NONE },
-            underline: if sp.changed && is_new_side { Stroke::new(1.0, hl_fg.gamma_multiply(0.75)) } else { Stroke::NONE },
+            strikethrough: if sp.changed && !is_new_side { Stroke::new(0.9, hl_fg.gamma_multiply(0.72)) } else { Stroke::NONE },
+            underline: Stroke::NONE,
             ..Default::default()
         };
         job.append(&sp.text, 0.0, fmt);
@@ -498,10 +500,16 @@ pub(crate) fn push_hatched_shapes(rect: Rect, theme: &PreviewTheme, out: &mut Ve
 }
 
 pub(crate) fn summary_chip(ui: &mut Ui, label: &str, fg: Color32, bg: Color32) {
-    let g = ui.painter().layout_no_wrap(label.to_owned(), FontId::monospace(11.0), fg);
-    let (r, _) = ui.allocate_exact_size(Vec2::new(g.size().x + 12.0, 22.0), Sense::hover());
+    let border = Color32::from_rgba_unmultiplied(fg.r(), fg.g(), fg.b(), 58);
+    summary_chip_bordered(ui, label, fg, bg, border);
+}
+
+pub(crate) fn summary_chip_bordered(ui: &mut Ui, label: &str, fg: Color32, bg: Color32, border: Color32) {
+    let g = ui.painter().layout_no_wrap(label.to_owned(), FontId::monospace(10.5), fg);
+    let (r, _) = ui.allocate_exact_size(Vec2::new(g.size().x + 12.0, 21.0), Sense::hover());
     ui.painter().rect_filled(r, CornerRadius::same(5), bg);
-    ui.painter().galley(Pos2::new(r.center().x - g.size().x * 0.5, r.center().y - g.size().y * 0.5), g, fg);
+    ui.painter().rect_stroke(r, CornerRadius::same(5), Stroke::new(1.0, border), egui::StrokeKind::Inside);
+    ui.painter().galley(Pos2::new((r.center().x - g.size().x * 0.5).round(), (r.center().y - g.size().y * 0.5).round()), g, fg);
 }
 
 pub(crate) fn toggle_pill(ui: &mut Ui, label: &str, active: bool, theme: &PreviewTheme) -> bool {
@@ -519,27 +527,41 @@ pub(crate) fn toggle_pill(ui: &mut Ui, label: &str, active: bool, theme: &Previe
     resp.clicked()
 }
 
+const fn focus_badge_colors(t: &PreviewTheme) -> (Color32, Color32, Color32) {
+    if t.is_dark {
+        (Color32::from_rgb(0x8F, 0xA9, 0xE8), Color32::from_rgb(0x1B, 0x23, 0x35), Color32::from_rgb(0x31, 0x41, 0x63))
+    } else {
+        (Color32::from_rgb(0x2B, 0x4A, 0x8E), Color32::from_rgb(0xED, 0xF2, 0xFA), Color32::from_rgb(0xC4, 0xD3, 0xEE))
+    }
+}
+
 pub(crate) const fn add_fg(t: &PreviewTheme) -> Color32 {
-    if t.is_dark { Color32::from_rgb(0x4A, 0xDE, 0x80) } else { Color32::from_rgb(0x15, 0x80, 0x3D) }
+    if t.is_dark { Color32::from_rgb(0x62, 0xBD, 0x8E) } else { Color32::from_rgb(0x1D, 0x6B, 0x48) }
 }
 pub(crate) const fn add_bg(t: &PreviewTheme) -> Color32 {
-    if t.is_dark { Color32::from_rgb(0x14, 0x45, 0x29) } else { Color32::from_rgb(0xDC, 0xFC, 0xE7) }
+    if t.is_dark { Color32::from_rgb(0x16, 0x29, 0x20) } else { Color32::from_rgb(0xEA, 0xF4, 0xEF) }
+}
+pub(crate) const fn add_border(t: &PreviewTheme) -> Color32 {
+    if t.is_dark { Color32::from_rgb(0x24, 0x45, 0x35) } else { Color32::from_rgb(0xC7, 0xE0, 0xD3) }
 }
 pub(crate) fn add_tint(t: &PreviewTheme) -> Color32 {
-    if t.is_dark { Color32::from_rgba_unmultiplied(34, 197, 94, 16) } else { Color32::from_rgb(0xF0, 0xFD, 0xF4) }
+    if t.is_dark { Color32::from_rgba_unmultiplied(70, 175, 120, 12) } else { Color32::from_rgb(0xF4, 0xF9, 0xF6) }
 }
 pub(crate) const fn del_fg(t: &PreviewTheme) -> Color32 {
-    if t.is_dark { Color32::from_rgb(0xF8, 0x71, 0x71) } else { Color32::from_rgb(0xB9, 0x1C, 0x1C) }
+    if t.is_dark { Color32::from_rgb(0xDF, 0x77, 0x7A) } else { Color32::from_rgb(0xA6, 0x34, 0x37) }
 }
 pub(crate) const fn del_bg(t: &PreviewTheme) -> Color32 {
-    if t.is_dark { Color32::from_rgb(0x4C, 0x1A, 0x1A) } else { Color32::from_rgb(0xFE, 0xE2, 0xE2) }
+    if t.is_dark { Color32::from_rgb(0x2E, 0x19, 0x1B) } else { Color32::from_rgb(0xF8, 0xEC, 0xEC) }
+}
+pub(crate) const fn del_border(t: &PreviewTheme) -> Color32 {
+    if t.is_dark { Color32::from_rgb(0x4E, 0x2A, 0x2D) } else { Color32::from_rgb(0xE6, 0xCA, 0xCA) }
 }
 pub(crate) fn del_tint(t: &PreviewTheme) -> Color32 {
-    if t.is_dark { Color32::from_rgba_unmultiplied(239, 68, 68, 16) } else { Color32::from_rgb(0xFE, 0xF2, 0xF2) }
+    if t.is_dark { Color32::from_rgba_unmultiplied(210, 85, 90, 12) } else { Color32::from_rgb(0xFB, 0xF5, 0xF5) }
 }
 pub(crate) const fn mod_fg(t: &PreviewTheme) -> Color32 {
-    if t.is_dark { Color32::from_rgb(0xFB, 0xBF, 0x24) } else { Color32::from_rgb(0xB4, 0x53, 0x09) }
+    if t.is_dark { Color32::from_rgb(0xCF, 0xA0, 0x5E) } else { Color32::from_rgb(0x8A, 0x5A, 0x1C) }
 }
 pub(crate) const fn mod_bg(t: &PreviewTheme) -> Color32 {
-    if t.is_dark { Color32::from_rgb(0x45, 0x2B, 0x0D) } else { Color32::from_rgb(0xFE, 0xF3, 0xC7) }
+    if t.is_dark { Color32::from_rgb(0x2A, 0x22, 0x17) } else { Color32::from_rgb(0xF6, 0xF0, 0xE4) }
 }

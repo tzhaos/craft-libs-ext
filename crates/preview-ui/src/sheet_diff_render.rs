@@ -5,7 +5,9 @@
 use craft_preview::{ElementDiffStatus, FormulaDiffEntry, SheetDiffCell, SheetDiffRow, SheetTabDiff, SheetVisualDiff};
 use egui::{Color32, CornerRadius, FontId, Frame, Margin, Pos2, Rect, RichText, Sense, Stroke, Ui, Vec2};
 
-use crate::word_diff_render::{add_bg, add_fg, add_tint, del_bg, del_fg, del_tint, mod_bg, mod_fg, summary_chip, toggle_pill};
+use crate::word_diff_render::{
+    add_bg, add_border, add_fg, add_tint, del_bg, del_border, del_fg, del_tint, mod_bg, mod_fg, summary_chip, toggle_pill,
+};
 use crate::{PreviewLabels, PreviewTheme, PreviewViewState};
 
 /// Renders a multi-sheet semantic and formula diff for Excel / Spreadsheet workbooks.
@@ -184,9 +186,9 @@ fn show_sheet_diff_row(ui: &mut Ui, is_header_row: bool, row: &SheetDiffRow, sho
         ElementDiffStatus::Removed => del_tint(theme),
         ElementDiffStatus::Modified => {
             if theme.is_dark {
-                Color32::from_rgba_unmultiplied(245, 158, 11, 14)
+                Color32::from_rgba_unmultiplied(205, 155, 85, 8)
             } else {
-                Color32::from_rgb(0xFF, 0xFB, 0xEB)
+                Color32::from_rgb(0xFC, 0xFA, 0xF5)
             }
         }
         ElementDiffStatus::Unchanged => Color32::TRANSPARENT,
@@ -228,11 +230,11 @@ fn paint_sheet_diff_cell(ui: &mut Ui, cell: &SheetDiffCell, is_header_row: bool,
         ElementDiffStatus::Removed => del_tint(theme),
         ElementDiffStatus::Modified => {
             if cell.formula_changed {
-                fx_bg(theme)
+                fx_tint(theme)
             } else if theme.is_dark {
-                Color32::from_rgba_unmultiplied(245, 158, 11, 24)
+                Color32::from_rgba_unmultiplied(205, 155, 85, 15)
             } else {
-                Color32::from_rgb(0xFE, 0xF3, 0xC7)
+                Color32::from_rgb(0xF8, 0xF3, 0xE7)
             }
         }
         ElementDiffStatus::Unchanged => row_bg,
@@ -275,10 +277,15 @@ fn paint_sheet_diff_cell(ui: &mut Ui, cell: &SheetDiffCell, is_header_row: bool,
             p.galley(Pos2::new(r.min.x + pad_x, (r.center().y - g.size().y * 0.5).round()), g, fg);
 
             if cell.formula_changed {
-                let fx_r = Rect::from_min_size(Pos2::new(r.max.x - 20.0, r.min.y + 3.0), Vec2::new(17.0, 12.0));
-                p.rect_filled(fx_r, CornerRadius::same(3), fx_fg(theme));
-                let fg_g = p.layout_no_wrap("fx".to_owned(), FontId::monospace(8.5), Color32::WHITE);
-                p.galley(Pos2::new(fx_r.center().x - fg_g.size().x * 0.5, fx_r.center().y - fg_g.size().y * 0.5), fg_g, Color32::WHITE);
+                let fx_r = Rect::from_min_size(Pos2::new(r.max.x - 21.0, r.min.y + 3.0), Vec2::new(18.0, 13.0));
+                p.rect_filled(fx_r, CornerRadius::same(3), fx_bg(theme));
+                p.rect_stroke(fx_r, CornerRadius::same(3), Stroke::new(1.0, fx_border(theme)), egui::StrokeKind::Inside);
+                let fg_g = p.layout_no_wrap("fx".to_owned(), FontId::monospace(8.5), fx_fg(theme));
+                p.galley(
+                    Pos2::new((fx_r.center().x - fg_g.size().x * 0.5).round(), (fx_r.center().y - fg_g.size().y * 0.5).round()),
+                    fg_g,
+                    fx_fg(theme),
+                );
             }
         }
         ElementDiffStatus::Added => {
@@ -338,25 +345,29 @@ fn show_formula_inspector_card(ui: &mut Ui, entries: &[FormulaDiffEntry], card_w
                             ui.label(RichText::new(format!("Cell {}", entry.cell_ref)).size(11.0).strong().monospace().color(fx_fg(theme)));
                             ui.horizontal_wrapped(|ui| {
                                 ui.spacing_mut().item_spacing = Vec2::new(10.0, 4.0);
-                                Frame::new().fill(del_tint(theme)).corner_radius(CornerRadius::same(5)).inner_margin(Margin::symmetric(10, 5)).show(
-                                    ui,
-                                    |ui| {
+                                Frame::new()
+                                    .fill(del_tint(theme))
+                                    .stroke(Stroke::new(1.0, del_border(theme)))
+                                    .corner_radius(CornerRadius::same(5))
+                                    .inner_margin(Margin::symmetric(10, 5))
+                                    .show(ui, |ui| {
                                         ui.horizontal(|ui| {
-                                            ui.label(RichText::new(labels.old_formula).size(10.0).color(del_fg(theme)));
+                                            ui.label(RichText::new(labels.old_formula).size(10.0).color(theme.text_muted));
                                             ui.label(RichText::new(&entry.old_formula).size(11.0).monospace().color(del_fg(theme)));
                                         });
-                                    },
-                                );
+                                    });
                                 ui.label(RichText::new("→").size(12.0).color(theme.text_muted));
-                                Frame::new().fill(add_tint(theme)).corner_radius(CornerRadius::same(5)).inner_margin(Margin::symmetric(10, 5)).show(
-                                    ui,
-                                    |ui| {
+                                Frame::new()
+                                    .fill(add_tint(theme))
+                                    .stroke(Stroke::new(1.0, add_border(theme)))
+                                    .corner_radius(CornerRadius::same(5))
+                                    .inner_margin(Margin::symmetric(10, 5))
+                                    .show(ui, |ui| {
                                         ui.horizontal(|ui| {
-                                            ui.label(RichText::new(labels.new_formula).size(10.0).color(add_fg(theme)));
-                                            ui.label(RichText::new(&entry.new_formula).size(11.0).monospace().strong().color(add_fg(theme)));
+                                            ui.label(RichText::new(labels.new_formula).size(10.0).color(theme.text_muted));
+                                            ui.label(RichText::new(&entry.new_formula).size(11.0).monospace().color(add_fg(theme)));
                                         });
-                                    },
-                                );
+                                    });
                             });
                         });
                     }
@@ -381,9 +392,17 @@ fn excel_col_letter(idx: usize) -> String {
 }
 
 const fn fx_fg(t: &PreviewTheme) -> Color32 {
-    if t.is_dark { Color32::from_rgb(0xC0, 0x84, 0xFC) } else { Color32::from_rgb(0x7C, 0x3A, 0xED) }
+    if t.is_dark { Color32::from_rgb(0x96, 0xA0, 0xE0) } else { Color32::from_rgb(0x49, 0x52, 0x9A) }
 }
 
-fn fx_bg(t: &PreviewTheme) -> Color32 {
-    if t.is_dark { Color32::from_rgba_unmultiplied(168, 85, 247, 28) } else { Color32::from_rgb(0xF3, 0xE8, 0xFF) }
+const fn fx_bg(t: &PreviewTheme) -> Color32 {
+    if t.is_dark { Color32::from_rgb(0x1E, 0x21, 0x33) } else { Color32::from_rgb(0xEC, 0xEE, 0xF8) }
+}
+
+const fn fx_border(t: &PreviewTheme) -> Color32 {
+    if t.is_dark { Color32::from_rgb(0x32, 0x37, 0x56) } else { Color32::from_rgb(0xCF, 0xD4, 0xEB) }
+}
+
+fn fx_tint(t: &PreviewTheme) -> Color32 {
+    if t.is_dark { Color32::from_rgba_unmultiplied(130, 145, 220, 14) } else { Color32::from_rgb(0xF4, 0xF5, 0xFA) }
 }

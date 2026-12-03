@@ -19,14 +19,14 @@ pub struct ChartDiffOverlay<'a> {
 }
 
 const PALETTE: [Color32; 8] = [
-    Color32::from_rgb(0x25, 0x63, 0xEB), // Cobalt Blue
-    Color32::from_rgb(0xEA, 0x58, 0x0C), // Academic Coral
-    Color32::from_rgb(0x05, 0x96, 0x69), // Emerald
-    Color32::from_rgb(0xD9, 0x77, 0x06), // Amber
-    Color32::from_rgb(0x7C, 0x3A, 0xED), // Violet
-    Color32::from_rgb(0x08, 0x91, 0xB2), // Teal
-    Color32::from_rgb(0xDC, 0x26, 0x26), // Crimson
-    Color32::from_rgb(0x4F, 0x46, 0xE5), // Indigo
+    Color32::from_rgb(0x3B, 0x66, 0xB0), // Steel Cobalt
+    Color32::from_rgb(0xC9, 0x6A, 0x3D), // Terracotta Copper
+    Color32::from_rgb(0x2D, 0x82, 0x66), // Mineral Pine
+    Color32::from_rgb(0xB3, 0x83, 0x36), // Warm Ochre
+    Color32::from_rgb(0x6B, 0x5E, 0xA8), // Muted Iris
+    Color32::from_rgb(0x35, 0x84, 0x96), // Slate Teal
+    Color32::from_rgb(0xB6, 0x48, 0x52), // Editorial Carmine
+    Color32::from_rgb(0x53, 0x63, 0x99), // Indigo Ink
 ];
 
 /// Renders an interactive vector [`ChartModel`] inside a card of width `max_w`.
@@ -279,27 +279,24 @@ fn paint_column_chart(
             });
 
             if let Some((is_new, pt)) = pt_delta {
-                let ring = if is_new { Color32::from_rgb(0x16, 0xA3, 0x4A) } else { Color32::from_rgb(0xDC, 0x26, 0x26) };
-                p.rect_stroke(bar_r, CornerRadius { nw: 3, ne: 3, sw: 0, se: 0 }, Stroke::new(1.6, ring), egui::StrokeKind::Inside);
+                let ring = if is_new { Color32::from_rgb(0x29, 0x7E, 0x56) } else { Color32::from_rgb(0xBC, 0x46, 0x49) };
+                p.rect_stroke(bar_r, CornerRadius { nw: 3, ne: 3, sw: 0, se: 0 }, Stroke::new(1.25, ring), egui::StrokeKind::Inside);
                 if is_new
                     && let Some(delta) = pt.delta
                     && bar_r.width() >= 14.0
                 {
                     let sign = if delta >= 0.0 { "+" } else { "" };
                     let badge_txt = format!("{sign}{}", format_num(delta));
-                    let badge_bg = if delta >= 0.0 {
-                        if theme.is_dark { Color32::from_rgb(0x14, 0x53, 0x2D) } else { Color32::from_rgb(0xDC, 0xFC, 0xE7) }
+                    let (badge_bg, badge_border, badge_fg) = if delta >= 0.0 {
+                        if theme.is_dark {
+                            (Color32::from_rgb(0x16, 0x29, 0x20), Color32::from_rgb(0x24, 0x45, 0x35), Color32::from_rgb(0x62, 0xBD, 0x8E))
+                        } else {
+                            (Color32::from_rgb(0xEA, 0xF4, 0xEF), Color32::from_rgb(0xC7, 0xE0, 0xD3), Color32::from_rgb(0x1D, 0x6B, 0x48))
+                        }
                     } else if theme.is_dark {
-                        Color32::from_rgb(0x7F, 0x1D, 0x1D)
+                        (Color32::from_rgb(0x2E, 0x19, 0x1B), Color32::from_rgb(0x4E, 0x2A, 0x2D), Color32::from_rgb(0xDF, 0x77, 0x7A))
                     } else {
-                        Color32::from_rgb(0xFE, 0xE2, 0xE2)
-                    };
-                    let badge_fg = if delta >= 0.0 {
-                        if theme.is_dark { Color32::from_rgb(0x86, 0xEF, 0xAC) } else { Color32::from_rgb(0x15, 0x80, 0x3D) }
-                    } else if theme.is_dark {
-                        Color32::from_rgb(0xFC, 0xA5, 0xA5)
-                    } else {
-                        Color32::from_rgb(0xB9, 0x1C, 0x1C)
+                        (Color32::from_rgb(0xF8, 0xEC, 0xEC), Color32::from_rgb(0xE6, 0xCA, 0xCA), Color32::from_rgb(0xA6, 0x34, 0x37))
                     };
                     let g = p.layout_no_wrap(badge_txt, FontId::proportional(9.0), badge_fg);
                     let br = Rect::from_center_size(
@@ -307,9 +304,10 @@ fn paint_column_chart(
                         g.size() + Vec2::new(6.0, 2.0),
                     );
                     p.rect_filled(br, CornerRadius::same(3), badge_bg);
+                    p.rect_stroke(br, CornerRadius::same(3), Stroke::new(1.0, badge_border), egui::StrokeKind::Inside);
                     p.galley(Pos2::new(br.min.x + 3.0, br.min.y + 1.0), g, badge_fg);
                 } else if !is_new && bar_r.width() >= 14.0 {
-                    let fg = if theme.is_dark { Color32::from_rgb(0xFC, 0xA5, 0xA5) } else { Color32::from_rgb(0xB9, 0x1C, 0x1C) };
+                    let fg = if theme.is_dark { Color32::from_rgb(0xDF, 0x77, 0x7A) } else { Color32::from_rgb(0xA6, 0x34, 0x37) };
                     let g = p.layout_no_wrap(format_num(*val), FontId::proportional(9.5), fg);
                     p.galley(Pos2::new(bar_r.center().x - g.size().x * 0.5, bar_r.min.y - g.size().y - 2.0), g, fg);
                 }

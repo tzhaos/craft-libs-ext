@@ -183,18 +183,18 @@ pub(crate) fn paint_slide_canvas_with_diff(
 
 fn paint_slide_element_diff_outline(p: &egui::Painter, r: Rect, status: ElementDiffStatus, is_new_side: bool) {
     let (stroke_col, badge_bg, badge_txt) = match (status, is_new_side) {
-        (ElementDiffStatus::Added, _) => (Color32::from_rgb(0x16, 0xA3, 0x4A), Color32::from_rgb(0x16, 0xA3, 0x4A), "+"),
-        (ElementDiffStatus::Removed, _) => (Color32::from_rgb(0xDC, 0x26, 0x26), Color32::from_rgb(0xDC, 0x26, 0x26), "−"),
-        (ElementDiffStatus::Modified, true) => (Color32::from_rgb(0x16, 0xA3, 0x4A), Color32::from_rgb(0x16, 0xA3, 0x4A), "~"),
-        (ElementDiffStatus::Modified, false) => (Color32::from_rgb(0xDC, 0x26, 0x26), Color32::from_rgb(0xDC, 0x26, 0x26), "~"),
+        (ElementDiffStatus::Added, _) => (Color32::from_rgb(0x29, 0x7E, 0x56), Color32::from_rgb(0x29, 0x7E, 0x56), "+"),
+        (ElementDiffStatus::Removed, _) => (Color32::from_rgb(0xBC, 0x46, 0x49), Color32::from_rgb(0xBC, 0x46, 0x49), "−"),
+        (ElementDiffStatus::Modified, true) => (Color32::from_rgb(0x29, 0x7E, 0x56), Color32::from_rgb(0x29, 0x7E, 0x56), "~"),
+        (ElementDiffStatus::Modified, false) => (Color32::from_rgb(0xBC, 0x46, 0x49), Color32::from_rgb(0xBC, 0x46, 0x49), "~"),
         (ElementDiffStatus::Unchanged, _) => return,
     };
     let expanded = r.expand(1.5);
-    p.rect_stroke(expanded, CornerRadius::same(4), Stroke::new(1.8, stroke_col), egui::StrokeKind::Outside);
-    let badge_r = Rect::from_min_size(Pos2::new(expanded.max.x - 16.0, expanded.min.y - 7.0), Vec2::new(16.0, 14.0));
-    p.rect_filled(badge_r, CornerRadius::same(4), badge_bg);
-    let g = p.layout_no_wrap(badge_txt.to_owned(), FontId::monospace(9.5), Color32::WHITE);
-    p.galley(Pos2::new(badge_r.center().x - g.size().x * 0.5, badge_r.center().y - g.size().y * 0.5), g, Color32::WHITE);
+    p.rect_stroke(expanded, CornerRadius::same(4), Stroke::new(1.25, stroke_col), egui::StrokeKind::Outside);
+    let badge_r = Rect::from_min_size(Pos2::new(expanded.max.x - 15.0, expanded.min.y - 6.5), Vec2::new(15.0, 13.0));
+    p.rect_filled(badge_r, CornerRadius::same(3), badge_bg);
+    let g = p.layout_no_wrap(badge_txt.to_owned(), FontId::monospace(9.0), Color32::WHITE);
+    p.galley(Pos2::new((badge_r.center().x - g.size().x * 0.5).round(), (badge_r.center().y - g.size().y * 0.5).round()), g, Color32::WHITE);
 }
 
 fn map_slide_rect(origin: Pos2, r: [f32; 4], sx: f32, sy: f32) -> Rect {

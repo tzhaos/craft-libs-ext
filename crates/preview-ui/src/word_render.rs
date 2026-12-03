@@ -529,8 +529,8 @@ fn format_table_cell_text(base: &str, diff: Option<TableDiffOverlay<'_>>, r_idx:
 fn diff_row_tint(diff: Option<TableDiffOverlay<'_>>, r_idx: usize, theme: &PreviewTheme) -> Option<Color32> {
     let ov = diff?;
     match ov.row_status.get(r_idx)? {
-        TableRowDiff::Added => Some(if theme.is_dark { Color32::from_rgb(0x13, 0x38, 0x24) } else { Color32::from_rgb(0xEC, 0xFD, 0xF5) }),
-        TableRowDiff::Removed => Some(if theme.is_dark { Color32::from_rgb(0x3F, 0x16, 0x16) } else { Color32::from_rgb(0xFE, 0xF2, 0xF2) }),
+        TableRowDiff::Added => Some(if theme.is_dark { Color32::from_rgb(0x16, 0x29, 0x20) } else { Color32::from_rgb(0xF2, 0xF8, 0xF5) }),
+        TableRowDiff::Removed => Some(if theme.is_dark { Color32::from_rgb(0x2E, 0x19, 0x1B) } else { Color32::from_rgb(0xFB, 0xF4, 0xF4) }),
         TableRowDiff::Same | TableRowDiff::Modified => None,
     }
 }
@@ -541,27 +541,27 @@ fn diff_cell_colors(diff: Option<TableDiffOverlay<'_>>, r_idx: usize, c_idx: usi
     match status {
         TableCellDiff::Same => None,
         TableCellDiff::Added => Some(if theme.is_dark {
-            (Color32::from_rgb(0x14, 0x45, 0x29), Color32::from_rgb(0x86, 0xEF, 0xAC))
+            (Color32::from_rgb(0x16, 0x29, 0x20), Color32::from_rgb(0x62, 0xBD, 0x8E))
         } else {
-            (Color32::from_rgb(0xDC, 0xFC, 0xE7), Color32::from_rgb(0x15, 0x80, 0x3D))
+            (Color32::from_rgb(0xEA, 0xF4, 0xEF), Color32::from_rgb(0x1D, 0x6B, 0x48))
         }),
         TableCellDiff::Removed => Some(if theme.is_dark {
-            (Color32::from_rgb(0x4C, 0x1A, 0x1A), Color32::from_rgb(0xFC, 0xA5, 0xA5))
+            (Color32::from_rgb(0x2E, 0x19, 0x1B), Color32::from_rgb(0xDF, 0x77, 0x7A))
         } else {
-            (Color32::from_rgb(0xFE, 0xE2, 0xE2), Color32::from_rgb(0xB9, 0x1C, 0x1C))
+            (Color32::from_rgb(0xF8, 0xEC, 0xEC), Color32::from_rgb(0xA6, 0x34, 0x37))
         }),
         TableCellDiff::Modified { .. } => {
             if ov.is_new_side {
                 Some(if theme.is_dark {
-                    (Color32::from_rgb(0x14, 0x45, 0x29), Color32::from_rgb(0x86, 0xEF, 0xAC))
+                    (Color32::from_rgb(0x16, 0x29, 0x20), Color32::from_rgb(0x62, 0xBD, 0x8E))
                 } else {
-                    (Color32::from_rgb(0xDC, 0xFC, 0xE7), Color32::from_rgb(0x15, 0x80, 0x3D))
+                    (Color32::from_rgb(0xEA, 0xF4, 0xEF), Color32::from_rgb(0x1D, 0x6B, 0x48))
                 })
             } else {
                 Some(if theme.is_dark {
-                    (Color32::from_rgb(0x4C, 0x1A, 0x1A), Color32::from_rgb(0xFC, 0xA5, 0xA5))
+                    (Color32::from_rgb(0x2E, 0x19, 0x1B), Color32::from_rgb(0xDF, 0x77, 0x7A))
                 } else {
-                    (Color32::from_rgb(0xFE, 0xE2, 0xE2), Color32::from_rgb(0xB9, 0x1C, 0x1C))
+                    (Color32::from_rgb(0xF8, 0xEC, 0xEC), Color32::from_rgb(0xA6, 0x34, 0x37))
                 })
             }
         }
