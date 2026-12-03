@@ -216,8 +216,10 @@ fn show_single_aligned_row(
         // Left pane (Baseline / Old)
         let left_r = ui
             .allocate_ui_with_layout(Vec2::new(col_w, 0.0), egui::Layout::top_down(egui::Align::Min), |ui| {
+                ui.set_max_width(col_w);
                 Frame::new().inner_margin(Margin::symmetric(inner_pad_x as i8, inner_pad_y as i8)).show(ui, |ui| {
                     ui.set_width(content_w);
+                    ui.set_max_width(content_w);
                     match row {
                         AlignedBlockDiff::Unchanged(blk) => show_word_block(ui, row_idx * 2, blk, content_w, state, theme),
                         AlignedBlockDiff::Removed { old, .. } => show_word_block(ui, row_idx * 2, old, content_w, state, theme),
@@ -238,8 +240,10 @@ fn show_single_aligned_row(
         // Right pane (Working / New)
         let right_r = ui
             .allocate_ui_with_layout(Vec2::new(col_w, 0.0), egui::Layout::top_down(egui::Align::Min), |ui| {
+                ui.set_max_width(col_w);
                 Frame::new().inner_margin(Margin::symmetric(inner_pad_x as i8, inner_pad_y as i8)).show(ui, |ui| {
                     ui.set_width(content_w);
+                    ui.set_max_width(content_w);
                     match row {
                         AlignedBlockDiff::Unchanged(blk) => show_word_block(ui, row_idx * 2 + 1, blk, content_w, state, theme),
                         AlignedBlockDiff::Removed { .. } => {
@@ -328,6 +332,23 @@ fn show_modified_block_side(
             } else {
                 ui.label(job);
             }
+        }
+        (WordBlock::Quote { .. }, BlockDiffDetail::Text { old_spans, new_spans }) => {
+            let spans = if is_new_side { new_spans } else { old_spans };
+            let job = build_word_diff_job(spans, 12.0, false, is_new_side, theme);
+            Frame::new().fill(theme.sidebar_bg).corner_radius(CornerRadius::same(6)).inner_margin(Margin::symmetric(10, 8)).show(ui, |ui| {
+                let body_w = (content_w - 20.0).max(120.0);
+                ui.set_width(body_w);
+                let r = ui.max_rect();
+                ui.painter().rect_filled(Rect::from_min_size(r.min, Vec2::new(3.0, r.height().max(18.0))), CornerRadius::same(2), theme.accent);
+                ui.horizontal_top(|ui| {
+                    ui.add_space(6.0);
+                    ui.vertical(|ui| {
+                        ui.set_max_width((body_w - 10.0).max(100.0));
+                        ui.add(egui::Label::new(job).wrap());
+                    });
+                });
+            });
         }
         (WordBlock::Equation { nodes, linear, number }, BlockDiffDetail::Equation(eq)) => {
             let changed = if is_new_side { &eq.new_changed_leaves } else { &eq.old_changed_leaves };

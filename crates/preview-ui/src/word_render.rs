@@ -114,12 +114,16 @@ pub(crate) fn show_word_block(ui: &mut Ui, idx: usize, block: &WordBlock, inner_
         }
         WordBlock::Quote { text } => {
             Frame::new().fill(theme.sidebar_bg).corner_radius(CornerRadius::same(6)).inner_margin(Margin::symmetric(12, 8)).show(ui, |ui| {
-                ui.set_width((inner_w - 24.0).max(160.0));
+                let body_w = (inner_w - 24.0).max(120.0);
+                ui.set_width(body_w);
                 let r = ui.max_rect();
                 ui.painter().rect_filled(Rect::from_min_size(r.min, Vec2::new(3.0, r.height().max(18.0))), CornerRadius::same(2), theme.accent);
-                ui.horizontal(|ui| {
+                ui.horizontal_top(|ui| {
                     ui.add_space(6.0);
-                    ui.label(RichText::new(text).size(12.5).italics().color(theme.text_sec));
+                    ui.vertical(|ui| {
+                        ui.set_max_width((body_w - 10.0).max(100.0));
+                        ui.add(egui::Label::new(RichText::new(text).size(12.5).italics().color(theme.text_sec)).wrap());
+                    });
                 });
             });
         }

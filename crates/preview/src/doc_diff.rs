@@ -264,13 +264,13 @@ fn find_best_pairing_insert(old_blk: &WordBlock, new_blocks: &[WordBlock], pendi
         let Some(new_blk) = new_blocks.get(ni) else {
             continue;
         };
-        if block_category(new_blk) != old_cat {
+        if std::mem::discriminant(old_blk) != std::mem::discriminant(new_blk) {
             continue;
         }
         let score = block_similarity(old_blk, new_blk);
         let threshold = match old_cat {
             ChangeCategory::Equation | ChangeCategory::Chart | ChangeCategory::Table | ChangeCategory::Image => 0.0,
-            _ => 0.18,
+            _ => 0.15,
         };
         if score >= threshold && best.is_none_or(|(_, s)| score > s) {
             best = Some((j, score));

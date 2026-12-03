@@ -308,6 +308,10 @@ fn paint_column_chart(
                     );
                     p.rect_filled(br, CornerRadius::same(3), badge_bg);
                     p.galley(Pos2::new(br.min.x + 3.0, br.min.y + 1.0), g, badge_fg);
+                } else if !is_new && bar_r.width() >= 14.0 {
+                    let fg = if theme.is_dark { Color32::from_rgb(0xFC, 0xA5, 0xA5) } else { Color32::from_rgb(0xB9, 0x1C, 0x1C) };
+                    let g = p.layout_no_wrap(format_num(*val), FontId::proportional(9.5), fg);
+                    p.galley(Pos2::new(bar_r.center().x - g.size().x * 0.5, bar_r.min.y - g.size().y - 2.0), g, fg);
                 }
             } else if chart.show_data_labels && bar_r.width() >= 18.0 {
                 let g = p.layout_no_wrap(format_num(*val), FontId::proportional(9.5), theme.text_sec);
