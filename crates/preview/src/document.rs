@@ -342,10 +342,8 @@ fn flow_inlines_plain(inlines: &[craft_flow::Inline]) -> String {
     for inl in inlines {
         match inl {
             craft_flow::Inline::Text(s, _) => out.push_str(s),
-            craft_flow::Inline::Image(img) => {
-                if !img.alt.is_empty() {
-                    out.push_str(&img.alt);
-                }
+            craft_flow::Inline::Image(img) if !img.alt.is_empty() => {
+                out.push_str(&img.alt);
             }
             craft_flow::Inline::Equation { linear, .. } => out.push_str(linear),
             craft_flow::Inline::Field { result, .. } => out.push_str(result),
