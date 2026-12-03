@@ -26,6 +26,7 @@ craft-icons = { path = "crates/icons" }
 craft-syntax = { path = "crates/syntax" }
 craft-preview = { path = "crates/preview" }
 craft-preview-ui = { path = "crates/preview-ui" }
+craft-shell-ui = { path = "crates/shell-ui" }
 
 # Official ArtCraft shared libraries — single pinned rev (storytold/craft-libs)
 craft-atomic = { git = "https://github.com/storytold/craft-libs", rev = "b35f1f64f39dd05f98aba784dae7ea4dc79d9277", version = "=0.1.0" }

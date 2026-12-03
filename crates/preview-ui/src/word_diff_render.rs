@@ -42,39 +42,25 @@ pub fn show_word_visual_diff_with_meta(
 
     show_change_summary_bar(ui, diff, state, theme, labels);
 
-    Frame::new().fill(theme.stage_bg).inner_margin(Margin::same(0)).show(ui, |ui| {
+    let paper_bg = if theme.is_dark { theme.card_bg } else { Color32::WHITE };
+    Frame::new().fill(paper_bg).inner_margin(Margin::same(0)).show(ui, |ui| {
         ui.set_min_size(ui.available_size());
-        egui::ScrollArea::vertical().id_salt("craft_visual_diff_scroll").auto_shrink([false, false]).show(ui, |ui| {
-            let avail_w = ui.available_width();
-            let sheet_w = (avail_w - 36.0).clamp(560.0, 1260.0);
-            let side_pad = ((avail_w - sheet_w) * 0.5).max(12.0);
-            let ratio = state.diff_split_ratio.clamp(0.25, 0.75);
-            let left_w = ((sheet_w - 1.0) * ratio).clamp(200.0, (sheet_w - 201.0).max(200.0));
-            let right_w = (sheet_w - 1.0 - left_w).max(200.0);
+        ui.spacing_mut().item_spacing.y = 0.0;
 
-            ui.add_space(14.0);
-            let sheet_resp = ui.horizontal(|ui| {
-                ui.add_space(side_pad);
-                let paper_bg = if theme.is_dark { theme.card_bg } else { Color32::WHITE };
-                Frame::new()
-                    .fill(paper_bg)
-                    .stroke(Stroke::new(1.0, theme.border))
-                    .corner_radius(CornerRadius::same(8))
-                    .inner_margin(Margin::same(0))
-                    .show(ui, |ui| {
-                        ui.vertical(|ui| {
-                            ui.set_width(sheet_w);
-                            ui.spacing_mut().item_spacing.y = 0.0;
+        let total_w = ui.available_width().max(420.0);
+        let ratio = state.diff_split_ratio.clamp(0.25, 0.75);
+        let left_w = ((total_w - 1.0) * ratio).clamp(180.0, (total_w - 181.0).max(180.0));
+        let right_w = (total_w - 1.0 - left_w).max(180.0);
 
-                            show_pane_headers(ui, left_w, right_w, meta, theme, labels);
-                            show_aligned_rows(ui, diff, left_w, right_w, state, theme, labels);
-                        });
-                    })
-                    .response
-            });
-            interact_center_splitter(ui, sheet_resp.inner.rect, left_w, &mut state.diff_split_ratio, theme);
-            ui.add_space(24.0);
+        // Pinned Baseline / Working header strip flush inside the floating island
+        show_pane_headers(ui, left_w, right_w, meta, theme, labels);
+
+        let body_resp = egui::ScrollArea::vertical().id_salt("craft_visual_diff_scroll").auto_shrink([false, false]).show(ui, |ui| {
+            ui.set_width(total_w);
+            ui.spacing_mut().item_spacing.y = 0.0;
+            show_aligned_rows(ui, diff, left_w, right_w, state, theme, labels);
         });
+        interact_center_splitter(ui, body_resp.inner_rect, left_w, &mut state.diff_split_ratio, theme);
     });
 
     // Clear one-shot jump target after frame layout completes.

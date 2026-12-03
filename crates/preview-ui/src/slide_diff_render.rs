@@ -35,46 +35,31 @@ pub fn show_pptx_visual_diff(
     show_pptx_top_bar(ui, diff, state, theme, labels);
 
     let slide_diff = &diff.slides[state.active_slide];
-    Frame::new().fill(theme.stage_bg).inner_margin(Margin::same(0)).show(ui, |ui| {
+    let card_bg = if theme.is_dark { theme.card_bg } else { Color32::WHITE };
+    Frame::new().fill(card_bg).inner_margin(Margin::same(0)).show(ui, |ui| {
         ui.set_min_size(ui.available_size());
+        ui.spacing_mut().item_spacing.y = 0.0;
+        let sheet_w = ui.available_width().max(420.0);
+        let ratio = state.diff_split_ratio.clamp(0.25, 0.75);
+        let left_w = ((sheet_w - 1.0) * ratio).clamp(200.0, (sheet_w - 201.0).max(200.0));
+        let right_w = (sheet_w - 1.0 - left_w).max(200.0);
+
+        show_pane_headers(ui, left_w, right_w, meta, theme, labels);
+
         egui::ScrollArea::vertical().id_salt("craft_pptx_vdiff_scroll").auto_shrink([false, false]).show(ui, |ui| {
-            let avail_w = ui.available_width();
-            let sheet_w = (avail_w - 36.0).clamp(620.0, 1280.0);
-            let side_pad = ((avail_w - sheet_w) * 0.5).max(12.0);
-            let ratio = state.diff_split_ratio.clamp(0.25, 0.75);
-            let left_w = ((sheet_w - 1.0) * ratio).clamp(220.0, (sheet_w - 221.0).max(220.0));
-            let right_w = (sheet_w - 1.0 - left_w).max(220.0);
-
-            ui.add_space(14.0);
-            let card_resp = ui.horizontal(|ui| {
-                ui.add_space(side_pad);
-                let card_bg = if theme.is_dark { theme.card_bg } else { Color32::WHITE };
-                Frame::new()
-                    .fill(card_bg)
-                    .stroke(Stroke::new(1.0, theme.border))
-                    .corner_radius(CornerRadius::same(8))
-                    .inner_margin(Margin::same(0))
-                    .show(ui, |ui| {
-                        ui.vertical(|ui| {
-                            ui.set_width(sheet_w);
-                            ui.spacing_mut().item_spacing.y = 0.0;
-
-                            show_pane_headers(ui, left_w, right_w, meta, theme, labels);
-                            show_dual_slide_canvases(ui, slide_diff, left_w, right_w, state, theme);
-                        });
-                    })
-                    .response
-            });
-            interact_center_splitter(ui, card_resp.inner.rect, left_w, &mut state.diff_split_ratio, theme);
+            ui.set_width(sheet_w);
+            ui.spacing_mut().item_spacing.y = 0.0;
+            let top_y = ui.cursor().min.y;
+            show_dual_slide_canvases(ui, slide_diff, left_w, right_w, state, theme);
+            let bot_y = ui.cursor().min.y;
+            let split_rect = Rect::from_min_max(Pos2::new(ui.min_rect().min.x, top_y), Pos2::new(ui.min_rect().min.x + sheet_w, bot_y));
+            interact_center_splitter(ui, split_rect, left_w, &mut state.diff_split_ratio, theme);
 
             if !slide_diff.element_changes.is_empty() {
-                ui.add_space(14.0);
-                ui.horizontal(|ui| {
-                    ui.add_space(side_pad);
-                    show_element_diff_drawer(ui, slide_diff, sheet_w, theme, labels);
-                });
+                let (d, _) = ui.allocate_exact_size(Vec2::new(sheet_w, 1.0), Sense::hover());
+                ui.painter().rect_filled(d, 0.0, theme.divider);
+                show_element_diff_drawer(ui, slide_diff, sheet_w, theme, labels);
             }
-            ui.add_space(24.0);
         });
     });
 }
@@ -128,22 +113,26 @@ fn show_pptx_top_bar(ui: &mut Ui, diff: &PptxVisualDiff, state: &mut PreviewView
 }
 
 fn slide_tab_pill(ui: &mut Ui, label: &str, badge: Option<(&str, Color32)>, selected: bool, theme: &PreviewTheme) -> bool {
-    let fg = if selected { theme.text } else { theme.text_muted };
-    let g = ui.painter().layout_no_wrap(label.to_owned(), FontId::proportional(11.0), fg);
+    let active_bg = if theme.is_dark { Color32::from_rgb(0xE4, 0xE6, 0xEC) } else { Color32::from_rgb(0x1F, 0x24, 0x30) };
+    let active_fg = if theme.is_dark { Color32::from_rgb(0x11, 0x12, 0x16) } else { Color32::WHITE };
+    let fg = if selected { active_fg } else { theme.text_sec };
+    let g = ui.painter().layout_no_wrap(label.to_owned(), FontId::proportional(10.5), fg);
     let badge_w = if badge.is_some() { 16.0 } else { 0.0 };
     let (r, resp) = ui.allocate_exact_size(Vec2::new(g.size().x + 18.0 + badge_w, 24.0), Sense::click());
     let p = ui.painter();
     if selected {
-        p.rect_filled(r, CornerRadius::same(6), theme.sidebar_bg);
-        p.rect_stroke(r, CornerRadius::same(6), Stroke::new(1.2, theme.accent), egui::StrokeKind::Inside);
-    } else if resp.hovered() {
-        p.rect_filled(r, CornerRadius::same(6), theme.hover_bg);
+        p.rect_filled(r, CornerRadius::same(5), active_bg);
+    } else {
+        let fill = if resp.hovered() { theme.hover_bg } else { theme.card_bg };
+        p.rect_filled(r, CornerRadius::same(5), fill);
+        p.rect_stroke(r, CornerRadius::same(5), Stroke::new(1.0, theme.border), egui::StrokeKind::Inside);
     }
     let tx = r.min.x + 9.0;
     p.galley(Pos2::new(tx, (r.center().y - g.size().y * 0.5).round()), g.clone(), fg);
     if let Some((b_txt, b_col)) = badge {
-        let bg = p.layout_no_wrap(b_txt.to_owned(), FontId::monospace(10.5), b_col);
-        p.galley(Pos2::new(tx + g.size().x + 6.0, (r.center().y - bg.size().y * 0.5).round()), bg, b_col);
+        let col = if selected { active_fg } else { b_col };
+        let bg = p.layout_no_wrap(b_txt.to_owned(), FontId::monospace(10.0), col);
+        p.galley(Pos2::new(tx + g.size().x + 6.0, (r.center().y - bg.size().y * 0.5).round()), bg, col);
     }
     resp.clicked()
 }
@@ -220,38 +209,37 @@ fn paint_hatched_slide_placeholder(ui: &Ui, rect: Rect, label: &str, theme: &Pre
 }
 
 fn show_element_diff_drawer(ui: &mut Ui, slide_diff: &SlideVisualDiff, width: f32, theme: &PreviewTheme, labels: &PreviewLabels<'_>) {
-    let card_bg = if theme.is_dark { theme.card_bg } else { Color32::WHITE };
-    Frame::new().fill(card_bg).stroke(Stroke::new(1.0, theme.border)).corner_radius(CornerRadius::same(8)).inner_margin(Margin::same(0)).show(
-        ui,
-        |ui| {
-            ui.vertical(|ui| {
-                ui.set_width(width);
-                ui.spacing_mut().item_spacing.y = 0.0;
-                Frame::new()
-                    .fill(theme.sidebar_bg)
-                    .corner_radius(CornerRadius { nw: 8, ne: 8, sw: 0, se: 0 })
-                    .inner_margin(Margin::symmetric(14, 8))
-                    .show(ui, |ui| {
-                        ui.set_width((width - 28.0).max(160.0));
-                        ui.horizontal(|ui| {
-                            ui.label(RichText::new(labels.element_changes_title).size(11.5).strong().color(theme.text));
-                            ui.add_space(6.0);
-                            summary_chip(ui, &format!("{}", slide_diff.element_changes.len()), theme.accent, theme.accent.gamma_multiply(0.14));
-                        });
-                    });
-                let (d, _) = ui.allocate_exact_size(Vec2::new(width, 1.0), Sense::hover());
-                ui.painter().rect_filled(d, 0.0, theme.divider);
-
-                Frame::new().inner_margin(Margin::symmetric(14, 10)).show(ui, |ui| {
-                    ui.set_width((width - 28.0).max(160.0));
-                    ui.spacing_mut().item_spacing.y = 8.0;
-                    for ch in &slide_diff.element_changes {
-                        show_element_change_row(ui, ch, theme);
-                    }
-                });
+    ui.vertical(|ui| {
+        ui.set_width(width);
+        ui.spacing_mut().item_spacing.y = 0.0;
+        Frame::new().fill(theme.sidebar_bg).inner_margin(Margin::symmetric(16, 8)).show(ui, |ui| {
+            ui.set_width((width - 32.0).max(160.0));
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(labels.element_changes_title).size(11.5).strong().color(theme.text));
+                ui.add_space(6.0);
+                let cnt = slide_diff.element_changes.len().to_string();
+                let g = ui.painter().layout_no_wrap(cnt, FontId::monospace(10.0), theme.text_sec);
+                let (cr, _) = ui.allocate_exact_size(Vec2::new((g.size().x + 12.0).max(22.0), 19.0), Sense::hover());
+                ui.painter().rect_filled(cr, CornerRadius::same(5), theme.card_bg);
+                ui.painter().rect_stroke(cr, CornerRadius::same(5), Stroke::new(1.0, theme.border), egui::StrokeKind::Inside);
+                ui.painter().galley(
+                    Pos2::new((cr.center().x - g.size().x * 0.5).round(), (cr.center().y - g.size().y * 0.5).round()),
+                    g,
+                    theme.text_sec,
+                );
             });
-        },
-    );
+        });
+        let (d, _) = ui.allocate_exact_size(Vec2::new(width, 1.0), Sense::hover());
+        ui.painter().rect_filled(d, 0.0, theme.divider);
+
+        Frame::new().inner_margin(Margin::symmetric(16, 12)).show(ui, |ui| {
+            ui.set_width((width - 32.0).max(160.0));
+            ui.spacing_mut().item_spacing.y = 10.0;
+            for ch in &slide_diff.element_changes {
+                show_element_change_row(ui, ch, theme);
+            }
+        });
+    });
 }
 
 fn show_element_change_row(ui: &mut Ui, ch: &SlideElementChange, theme: &PreviewTheme) {

@@ -25,19 +25,29 @@ pub fn show_sheet_visual_diff(ui: &mut Ui, diff: &SheetVisualDiff, state: &mut P
     show_sheet_top_bar(ui, diff, state, theme, labels);
 
     let tab = &diff.sheets[state.active_sheet];
-    Frame::new().fill(theme.stage_bg).inner_margin(Margin::same(0)).show(ui, |ui| {
+    let card_bg = if theme.is_dark { theme.card_bg } else { Color32::WHITE };
+    Frame::new().fill(card_bg).inner_margin(Margin::same(0)).show(ui, |ui| {
         ui.set_min_size(ui.available_size());
+        ui.spacing_mut().item_spacing.y = 0.0;
+        let avail_w = ui.available_width().max(420.0);
         egui::ScrollArea::both().id_salt(("craft_sheet_vdiff_scroll", state.active_sheet)).auto_shrink([false, false]).show(ui, |ui| {
-            Frame::new().inner_margin(Margin::same(16)).show(ui, |ui| {
-                let grid_w = 36.0 + tab.total_cols as f32 * 154.0;
-                show_sheet_diff_grid(ui, tab, state, theme, labels);
-                if !tab.formula_diffs.is_empty() {
-                    ui.add_space(14.0);
-                    show_formula_inspector_card(ui, &tab.formula_diffs, grid_w.max(520.0), theme, labels);
-                }
-            });
+            ui.spacing_mut().item_spacing.y = 0.0;
+            let col_w = compute_sheet_col_width(avail_w, tab.total_cols);
+            show_sheet_diff_grid(ui, tab, col_w, state, theme, labels);
+            if !tab.formula_diffs.is_empty() {
+                ui.add_space(16.0);
+                let total_w = (36.0 + tab.total_cols as f32 * col_w).max(avail_w);
+                show_formula_inspector_card(ui, &tab.formula_diffs, total_w, theme, labels);
+            }
         });
     });
+}
+
+fn compute_sheet_col_width(avail_w: f32, total_cols: usize) -> f32 {
+    if total_cols == 0 {
+        return 160.0;
+    }
+    ((avail_w - 36.0) / total_cols as f32).clamp(154.0, 260.0)
 }
 
 fn show_sheet_top_bar(ui: &mut Ui, diff: &SheetVisualDiff, state: &mut PreviewViewState, theme: &PreviewTheme, labels: &PreviewLabels<'_>) {
@@ -85,48 +95,53 @@ fn show_sheet_top_bar(ui: &mut Ui, diff: &SheetVisualDiff, state: &mut PreviewVi
 }
 
 fn sheet_tab_pill(ui: &mut Ui, name: &str, badge: Option<(&str, Color32)>, selected: bool, theme: &PreviewTheme) -> bool {
-    let fg = if selected { theme.text } else { theme.text_muted };
-    let g = ui.painter().layout_no_wrap(name.to_owned(), FontId::proportional(11.5), fg);
+    let active_bg = if theme.is_dark { Color32::from_rgb(0xE4, 0xE6, 0xEC) } else { Color32::from_rgb(0x1F, 0x24, 0x30) };
+    let active_fg = if theme.is_dark { Color32::from_rgb(0x11, 0x12, 0x16) } else { Color32::WHITE };
+    let fg = if selected { active_fg } else { theme.text_sec };
+    let g = ui.painter().layout_no_wrap(name.to_owned(), FontId::proportional(10.5), fg);
     let badge_w = if badge.is_some() { 16.0 } else { 0.0 };
     let (r, resp) = ui.allocate_exact_size(Vec2::new(g.size().x + 20.0 + badge_w, 24.0), Sense::click());
     let p = ui.painter();
     if selected {
-        p.rect_filled(r, CornerRadius::same(6), theme.sidebar_bg);
-        p.rect_stroke(r, CornerRadius::same(6), Stroke::new(1.2, theme.accent), egui::StrokeKind::Inside);
-    } else if resp.hovered() {
-        p.rect_filled(r, CornerRadius::same(6), theme.hover_bg);
+        p.rect_filled(r, CornerRadius::same(5), active_bg);
+    } else {
+        let fill = if resp.hovered() { theme.hover_bg } else { theme.card_bg };
+        p.rect_filled(r, CornerRadius::same(5), fill);
+        p.rect_stroke(r, CornerRadius::same(5), Stroke::new(1.0, theme.border), egui::StrokeKind::Inside);
     }
     let tx = r.min.x + 10.0;
     p.galley(Pos2::new(tx, (r.center().y - g.size().y * 0.5).round()), g.clone(), fg);
     if let Some((b_txt, b_col)) = badge {
-        let bg = p.layout_no_wrap(b_txt.to_owned(), FontId::monospace(10.5), b_col);
-        p.galley(Pos2::new(tx + g.size().x + 6.0, (r.center().y - bg.size().y * 0.5).round()), bg, b_col);
+        let col = if selected { active_fg } else { b_col };
+        let bg = p.layout_no_wrap(b_txt.to_owned(), FontId::monospace(10.0), col);
+        p.galley(Pos2::new(tx + g.size().x + 6.0, (r.center().y - bg.size().y * 0.5).round()), bg, col);
     }
     resp.clicked()
 }
 
 fn show_values_formulas_toggle(ui: &mut Ui, show_formulas: &mut bool, theme: &PreviewTheme, labels: &PreviewLabels<'_>) {
+    let active_bg = if theme.is_dark { Color32::from_rgb(0xE4, 0xE6, 0xEC) } else { Color32::from_rgb(0x1F, 0x24, 0x30) };
+    let active_fg = if theme.is_dark { Color32::from_rgb(0x11, 0x12, 0x16) } else { Color32::WHITE };
     let p = ui.painter();
-    let g_val = p.layout_no_wrap(labels.values_mode.to_owned(), FontId::proportional(11.0), theme.text);
-    let g_fx = p.layout_no_wrap(labels.formulas_mode.to_owned(), FontId::proportional(11.0), theme.text);
+    let g_val = p.layout_no_wrap(labels.values_mode.to_owned(), FontId::proportional(10.5), theme.text);
+    let g_fx = p.layout_no_wrap(labels.formulas_mode.to_owned(), FontId::proportional(10.5), theme.text);
     let w1 = g_val.size().x + 18.0;
     let w2 = g_fx.size().x + 18.0;
-    let (r, resp) = ui.allocate_exact_size(Vec2::new(w1 + w2 + 4.0, 26.0), Sense::click());
+    let (r, resp) = ui.allocate_exact_size(Vec2::new(w1 + w2 + 4.0, 24.0), Sense::click());
 
     let p = ui.painter();
-    p.rect_filled(r, CornerRadius::same(7), theme.sidebar_bg);
-    p.rect_stroke(r, CornerRadius::same(7), Stroke::new(1.0, theme.border), egui::StrokeKind::Inside);
+    p.rect_filled(r, CornerRadius::same(6), theme.code_bg);
+    p.rect_stroke(r, CornerRadius::same(6), Stroke::new(1.0, theme.border), egui::StrokeKind::Inside);
 
-    let r1 = Rect::from_min_size(Pos2::new(r.min.x + 2.0, r.min.y + 2.0), Vec2::new(w1, 22.0));
-    let r2 = Rect::from_min_size(Pos2::new(r1.max.x, r.min.y + 2.0), Vec2::new(w2, 22.0));
+    let r1 = Rect::from_min_size(Pos2::new(r.min.x + 2.0, r.min.y + 2.0), Vec2::new(w1, 20.0));
+    let r2 = Rect::from_min_size(Pos2::new(r1.max.x, r.min.y + 2.0), Vec2::new(w2, 20.0));
     let active_r = if *show_formulas { r2 } else { r1 };
-    p.rect_filled(active_r, CornerRadius::same(5), theme.card_bg);
-    p.rect_stroke(active_r, CornerRadius::same(5), Stroke::new(1.0, theme.accent), egui::StrokeKind::Inside);
+    p.rect_filled(active_r, CornerRadius::same(4), active_bg);
 
-    let c1 = if !*show_formulas { theme.text } else { theme.text_muted };
-    let c2 = if *show_formulas { fx_fg(theme) } else { theme.text_muted };
-    let gv = p.layout_no_wrap(labels.values_mode.to_owned(), FontId::proportional(11.0), c1);
-    let gf = p.layout_no_wrap(labels.formulas_mode.to_owned(), FontId::proportional(11.0), c2);
+    let c1 = if !*show_formulas { active_fg } else { theme.text_muted };
+    let c2 = if *show_formulas { active_fg } else { fx_fg(theme) };
+    let gv = p.layout_no_wrap(labels.values_mode.to_owned(), FontId::proportional(10.5), c1);
+    let gf = p.layout_no_wrap(labels.formulas_mode.to_owned(), FontId::proportional(10.5), c2);
     p.galley(Pos2::new((r1.center().x - gv.size().x * 0.5).round(), (r1.center().y - gv.size().y * 0.5).round()), gv, c1);
     p.galley(Pos2::new((r2.center().x - gf.size().x * 0.5).round(), (r2.center().y - gf.size().y * 0.5).round()), gf, c2);
 
@@ -141,34 +156,29 @@ fn show_values_formulas_toggle(ui: &mut Ui, show_formulas: &mut bool, theme: &Pr
     }
 }
 
-fn show_sheet_diff_grid(ui: &mut Ui, tab: &SheetTabDiff, state: &PreviewViewState, theme: &PreviewTheme, labels: &PreviewLabels<'_>) {
+fn show_sheet_diff_grid(ui: &mut Ui, tab: &SheetTabDiff, col_w: f32, state: &PreviewViewState, theme: &PreviewTheme, labels: &PreviewLabels<'_>) {
     if tab.rows.is_empty() {
-        ui.label(RichText::new(labels.empty_worksheet).size(12.5).color(theme.text_muted));
+        Frame::new().inner_margin(Margin::same(16)).show(ui, |ui| {
+            ui.label(RichText::new(labels.empty_worksheet).size(12.5).color(theme.text_muted));
+        });
         return;
     }
-    let card_bg = if theme.is_dark { theme.card_bg } else { Color32::WHITE };
-    Frame::new().fill(card_bg).stroke(Stroke::new(1.0, theme.border)).corner_radius(CornerRadius::same(8)).inner_margin(Margin::same(0)).show(
-        ui,
-        |ui| {
-            egui::Grid::new(("craft_sheet_vdiff_grid", &tab.name)).spacing(Vec2::new(0.0, 0.0)).show(ui, |ui| {
-                // Header bar: # | A | B | C ...
-                paint_header_cell(ui, "#", 36.0, theme);
-                for c in 0..tab.total_cols {
-                    let col_ch = excel_col_letter(c);
-                    paint_header_cell(ui, &col_ch, 154.0, theme);
-                }
-                ui.end_row();
+    egui::Grid::new(("craft_sheet_vdiff_grid", &tab.name)).spacing(Vec2::new(0.0, 0.0)).show(ui, |ui| {
+        paint_header_cell(ui, "#", 36.0, theme);
+        for c in 0..tab.total_cols {
+            let col_ch = excel_col_letter(c);
+            paint_header_cell(ui, &col_ch, col_w, theme);
+        }
+        ui.end_row();
 
-                for (r_idx, row) in tab.rows.iter().enumerate() {
-                    if state.diff_only_changes && r_idx > 0 && row.status == ElementDiffStatus::Unchanged {
-                        continue;
-                    }
-                    show_sheet_diff_row(ui, r_idx == 0, row, state.sheet_show_formulas, theme);
-                    ui.end_row();
-                }
-            });
-        },
-    );
+        for (r_idx, row) in tab.rows.iter().enumerate() {
+            if state.diff_only_changes && r_idx > 0 && row.status == ElementDiffStatus::Unchanged {
+                continue;
+            }
+            show_sheet_diff_row(ui, r_idx == 0, row, col_w, state.sheet_show_formulas, theme);
+            ui.end_row();
+        }
+    });
 }
 
 fn paint_header_cell(ui: &mut Ui, text: &str, width: f32, theme: &PreviewTheme) {
@@ -180,7 +190,7 @@ fn paint_header_cell(ui: &mut Ui, text: &str, width: f32, theme: &PreviewTheme) 
     p.galley(Pos2::new((r.center().x - g.size().x * 0.5).round(), (r.center().y - g.size().y * 0.5).round()), g, theme.text_muted);
 }
 
-fn show_sheet_diff_row(ui: &mut Ui, is_header_row: bool, row: &SheetDiffRow, show_formulas: bool, theme: &PreviewTheme) {
+fn show_sheet_diff_row(ui: &mut Ui, is_header_row: bool, row: &SheetDiffRow, col_w: f32, show_formulas: bool, theme: &PreviewTheme) {
     let row_bg = match row.status {
         ElementDiffStatus::Added => add_tint(theme),
         ElementDiffStatus::Removed => del_tint(theme),
@@ -215,12 +225,19 @@ fn show_sheet_diff_row(ui: &mut Ui, is_header_row: bool, row: &SheetDiffRow, sho
     p.galley(Pos2::new((gr.center().x - gg.size().x * 0.5).round(), (gr.center().y - gg.size().y * 0.5).round()), gg, idx_col);
 
     for cell in &row.cells {
-        paint_sheet_diff_cell(ui, cell, is_header_row, row_bg, show_formulas, theme);
+        paint_sheet_diff_cell(ui, cell, is_header_row, row_bg, col_w, show_formulas, theme);
     }
 }
 
-fn paint_sheet_diff_cell(ui: &mut Ui, cell: &SheetDiffCell, is_header_row: bool, row_bg: Color32, show_formulas: bool, theme: &PreviewTheme) {
-    let cell_w = 154.0;
+fn paint_sheet_diff_cell(
+    ui: &mut Ui,
+    cell: &SheetDiffCell,
+    is_header_row: bool,
+    row_bg: Color32,
+    cell_w: f32,
+    show_formulas: bool,
+    theme: &PreviewTheme,
+) {
     let cell_h = 30.0;
     let (r, _) = ui.allocate_exact_size(Vec2::new(cell_w, cell_h), Sense::hover());
     let p = ui.painter().with_clip_rect(r);
@@ -312,69 +329,62 @@ fn paint_sheet_diff_cell(ui: &mut Ui, cell: &SheetDiffCell, is_header_row: bool,
 }
 
 fn show_formula_inspector_card(ui: &mut Ui, entries: &[FormulaDiffEntry], card_w: f32, theme: &PreviewTheme, labels: &PreviewLabels<'_>) {
-    let card_bg = if theme.is_dark { theme.card_bg } else { Color32::WHITE };
-    Frame::new().fill(card_bg).stroke(Stroke::new(1.0, theme.border)).corner_radius(CornerRadius::same(8)).inner_margin(Margin::same(0)).show(
-        ui,
-        |ui| {
-            ui.vertical(|ui| {
-                ui.set_width(card_w);
-                ui.spacing_mut().item_spacing.y = 0.0;
-                Frame::new()
-                    .fill(theme.sidebar_bg)
-                    .corner_radius(CornerRadius { nw: 8, ne: 8, sw: 0, se: 0 })
-                    .inner_margin(Margin::symmetric(14, 8))
-                    .show(ui, |ui| {
-                        ui.set_width((card_w - 28.0).max(200.0));
-                        ui.horizontal(|ui| {
-                            summary_chip(ui, "fx", fx_fg(theme), fx_bg(theme));
-                            ui.add_space(4.0);
-                            ui.label(RichText::new(labels.formula_changes_title).size(11.5).strong().color(theme.text));
-                            ui.add_space(4.0);
-                            ui.label(RichText::new(format!("({})", entries.len())).size(11.0).monospace().color(theme.text_muted));
-                        });
-                    });
-                let (d, _) = ui.allocate_exact_size(Vec2::new(card_w, 1.0), Sense::hover());
-                ui.painter().rect_filled(d, 0.0, theme.divider);
+    ui.vertical(|ui| {
+        ui.set_width(card_w);
+        ui.spacing_mut().item_spacing.y = 0.0;
+        let (top_d, _) = ui.allocate_exact_size(Vec2::new(card_w, 1.0), Sense::hover());
+        ui.painter().rect_filled(top_d, 0.0, theme.divider);
 
-                Frame::new().inner_margin(Margin::symmetric(14, 10)).show(ui, |ui| {
-                    ui.set_width((card_w - 28.0).max(200.0));
-                    ui.spacing_mut().item_spacing.y = 10.0;
-                    for entry in entries {
-                        ui.vertical(|ui| {
-                            ui.spacing_mut().item_spacing.y = 4.0;
-                            ui.label(RichText::new(format!("Cell {}", entry.cell_ref)).size(11.0).strong().monospace().color(fx_fg(theme)));
-                            ui.horizontal_wrapped(|ui| {
-                                ui.spacing_mut().item_spacing = Vec2::new(10.0, 4.0);
-                                Frame::new()
-                                    .fill(del_tint(theme))
-                                    .stroke(Stroke::new(1.0, del_border(theme)))
-                                    .corner_radius(CornerRadius::same(5))
-                                    .inner_margin(Margin::symmetric(10, 5))
-                                    .show(ui, |ui| {
-                                        ui.horizontal(|ui| {
-                                            ui.label(RichText::new(labels.old_formula).size(10.0).color(theme.text_muted));
-                                            ui.label(RichText::new(&entry.old_formula).size(11.0).monospace().color(del_fg(theme)));
-                                        });
-                                    });
-                                ui.label(RichText::new("→").size(12.0).color(theme.text_muted));
-                                Frame::new()
-                                    .fill(add_tint(theme))
-                                    .stroke(Stroke::new(1.0, add_border(theme)))
-                                    .corner_radius(CornerRadius::same(5))
-                                    .inner_margin(Margin::symmetric(10, 5))
-                                    .show(ui, |ui| {
-                                        ui.horizontal(|ui| {
-                                            ui.label(RichText::new(labels.new_formula).size(10.0).color(theme.text_muted));
-                                            ui.label(RichText::new(&entry.new_formula).size(11.0).monospace().color(add_fg(theme)));
-                                        });
-                                    });
-                            });
-                        });
-                    }
-                });
+        Frame::new().fill(theme.sidebar_bg).inner_margin(Margin::symmetric(16, 8)).show(ui, |ui| {
+            ui.set_width((card_w - 32.0).max(200.0));
+            ui.horizontal(|ui| {
+                summary_chip(ui, "fx", fx_fg(theme), fx_bg(theme));
+                ui.add_space(4.0);
+                ui.label(RichText::new(labels.formula_changes_title).size(11.5).strong().color(theme.text));
+                ui.add_space(4.0);
+                ui.label(RichText::new(format!("({})", entries.len())).size(11.0).monospace().color(theme.text_muted));
             });
-        },
-    );
+        });
+        let (d, _) = ui.allocate_exact_size(Vec2::new(card_w, 1.0), Sense::hover());
+        ui.painter().rect_filled(d, 0.0, theme.divider);
+
+        Frame::new().inner_margin(Margin::symmetric(16, 12)).show(ui, |ui| {
+            ui.set_width((card_w - 32.0).max(200.0));
+            ui.spacing_mut().item_spacing.y = 10.0;
+            for entry in entries {
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 6.0;
+                    ui.label(RichText::new(format!("Cell {}", entry.cell_ref)).size(11.0).strong().monospace().color(fx_fg(theme)));
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing = Vec2::new(10.0, 4.0);
+                        Frame::new()
+                            .fill(del_tint(theme))
+                            .stroke(Stroke::new(1.0, del_border(theme)))
+                            .corner_radius(CornerRadius::same(5))
+                            .inner_margin(Margin::symmetric(10, 5))
+                            .show(ui, |ui| {
+                                ui.horizontal(|ui| {
+                                    ui.label(RichText::new(labels.old_formula).size(10.0).color(theme.text_muted));
+                                    ui.label(RichText::new(&entry.old_formula).size(11.0).monospace().color(del_fg(theme)));
+                                });
+                            });
+                        ui.label(RichText::new("→").size(12.0).color(theme.text_muted));
+                        Frame::new()
+                            .fill(add_tint(theme))
+                            .stroke(Stroke::new(1.0, add_border(theme)))
+                            .corner_radius(CornerRadius::same(5))
+                            .inner_margin(Margin::symmetric(10, 5))
+                            .show(ui, |ui| {
+                                ui.horizontal(|ui| {
+                                    ui.label(RichText::new(labels.new_formula).size(10.0).color(theme.text_muted));
+                                    ui.label(RichText::new(&entry.new_formula).size(11.0).monospace().color(add_fg(theme)));
+                                });
+                            });
+                    });
+                });
+            }
+        });
+    });
 }
 
 fn excel_col_letter(idx: usize) -> String {
