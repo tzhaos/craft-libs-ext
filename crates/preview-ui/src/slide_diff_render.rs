@@ -235,24 +235,31 @@ fn show_element_diff_drawer(ui: &mut Ui, slide_diff: &SlideVisualDiff, width: f3
     Frame::new().fill(card_bg).stroke(Stroke::new(1.0, theme.border)).corner_radius(CornerRadius::same(8)).inner_margin(Margin::same(0)).show(
         ui,
         |ui| {
-            ui.set_width(width);
-            Frame::new().fill(theme.sidebar_bg).inner_margin(Margin::symmetric(14, 8)).show(ui, |ui| {
-                ui.set_width(width - 28.0);
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new(labels.element_changes_title).size(11.5).strong().color(theme.text));
-                    ui.add_space(6.0);
-                    summary_chip(ui, &format!("{}", slide_diff.element_changes.len()), theme.accent, theme.accent.gamma_multiply(0.14));
-                });
-            });
-            let (d, _) = ui.allocate_exact_size(Vec2::new(width, 1.0), Sense::hover());
-            ui.painter().rect_filled(d, 0.0, theme.divider);
+            ui.vertical(|ui| {
+                ui.set_width(width);
+                ui.spacing_mut().item_spacing.y = 0.0;
+                Frame::new()
+                    .fill(theme.sidebar_bg)
+                    .corner_radius(CornerRadius { nw: 8, ne: 8, sw: 0, se: 0 })
+                    .inner_margin(Margin::symmetric(14, 8))
+                    .show(ui, |ui| {
+                        ui.set_width((width - 28.0).max(160.0));
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new(labels.element_changes_title).size(11.5).strong().color(theme.text));
+                            ui.add_space(6.0);
+                            summary_chip(ui, &format!("{}", slide_diff.element_changes.len()), theme.accent, theme.accent.gamma_multiply(0.14));
+                        });
+                    });
+                let (d, _) = ui.allocate_exact_size(Vec2::new(width, 1.0), Sense::hover());
+                ui.painter().rect_filled(d, 0.0, theme.divider);
 
-            Frame::new().inner_margin(Margin::symmetric(14, 10)).show(ui, |ui| {
-                ui.set_width(width - 28.0);
-                ui.spacing_mut().item_spacing.y = 8.0;
-                for ch in &slide_diff.element_changes {
-                    show_element_change_row(ui, ch, theme);
-                }
+                Frame::new().inner_margin(Margin::symmetric(14, 10)).show(ui, |ui| {
+                    ui.set_width((width - 28.0).max(160.0));
+                    ui.spacing_mut().item_spacing.y = 8.0;
+                    for ch in &slide_diff.element_changes {
+                        show_element_change_row(ui, ch, theme);
+                    }
+                });
             });
         },
     );

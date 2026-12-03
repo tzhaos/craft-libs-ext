@@ -359,7 +359,8 @@ fn show_single_aligned_row(
         let g = p.layout_no_wrap(badge.to_owned(), FontId::proportional(9.5), Color32::WHITE);
         let bw = g.size().x + 12.0;
         let bh = 16.0;
-        let br = Rect::from_min_size(Pos2::new(row_rect.max.x - bw - 8.0, row_rect.min.y + 5.0), Vec2::new(bw, bh));
+        let by = if row_idx == 0 { row_rect.min.y + 4.0 } else { row_rect.min.y - bh * 0.5 };
+        let br = Rect::from_min_size(Pos2::new(row_rect.max.x - bw - 10.0, by), Vec2::new(bw, bh));
         p.rect_filled(br, CornerRadius::same(4), theme.accent);
         p.galley(Pos2::new((br.center().x - g.size().x * 0.5).round(), (br.center().y - g.size().y * 0.5).round()), g, Color32::WHITE);
     }

@@ -28,10 +28,11 @@ pub fn show_sheet_visual_diff(ui: &mut Ui, diff: &SheetVisualDiff, state: &mut P
         ui.set_min_size(ui.available_size());
         egui::ScrollArea::both().id_salt(("craft_sheet_vdiff_scroll", state.active_sheet)).auto_shrink([false, false]).show(ui, |ui| {
             Frame::new().inner_margin(Margin::same(16)).show(ui, |ui| {
+                let grid_w = 36.0 + tab.total_cols as f32 * 154.0;
                 show_sheet_diff_grid(ui, tab, state, theme, labels);
                 if !tab.formula_diffs.is_empty() {
                     ui.add_space(14.0);
-                    show_formula_inspector_card(ui, &tab.formula_diffs, theme, labels);
+                    show_formula_inspector_card(ui, &tab.formula_diffs, grid_w.max(520.0), theme, labels);
                 }
             });
         });
@@ -285,7 +286,7 @@ fn paint_sheet_diff_cell(ui: &mut Ui, cell: &SheetDiffCell, is_header_row: bool,
         ElementDiffStatus::Modified => {
             let delta_str = cell.delta.map(|d| {
                 let sign = if d >= 0.0 { "+" } else { "" };
-                format!(" ({sign}{d:.2})")
+                if d.abs() < 0.1 { format!(" ({sign}{d:.3})") } else { format!(" ({sign}{d:.2})") }
             });
             let txt = if cell.old_val != cell.new_val {
                 format!("{}→{}{}", cell.old_val, cell.new_val, delta_str.as_deref().unwrap_or(""))
@@ -326,53 +327,63 @@ fn paint_sheet_diff_cell(ui: &mut Ui, cell: &SheetDiffCell, is_header_row: bool,
     }
 }
 
-fn show_formula_inspector_card(ui: &mut Ui, entries: &[FormulaDiffEntry], theme: &PreviewTheme, labels: &PreviewLabels<'_>) {
+fn show_formula_inspector_card(ui: &mut Ui, entries: &[FormulaDiffEntry], card_w: f32, theme: &PreviewTheme, labels: &PreviewLabels<'_>) {
     let card_bg = if theme.is_dark { theme.card_bg } else { Color32::WHITE };
     Frame::new().fill(card_bg).stroke(Stroke::new(1.0, theme.border)).corner_radius(CornerRadius::same(8)).inner_margin(Margin::same(0)).show(
         ui,
         |ui| {
-            Frame::new().fill(theme.sidebar_bg).inner_margin(Margin::symmetric(14, 8)).show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    summary_chip(ui, "fx", fx_fg(theme), fx_bg(theme));
-                    ui.add_space(4.0);
-                    ui.label(RichText::new(labels.formula_changes_title).size(11.5).strong().color(theme.text));
-                    ui.add_space(4.0);
-                    ui.label(RichText::new(format!("({})", entries.len())).size(11.0).monospace().color(theme.text_muted));
-                });
-            });
-            let (d, _) = ui.allocate_exact_size(Vec2::new(ui.available_width().max(420.0), 1.0), Sense::hover());
-            ui.painter().rect_filled(d, 0.0, theme.divider);
-
-            Frame::new().inner_margin(Margin::symmetric(14, 10)).show(ui, |ui| {
-                ui.spacing_mut().item_spacing.y = 10.0;
-                for entry in entries {
-                    ui.vertical(|ui| {
-                        ui.spacing_mut().item_spacing.y = 4.0;
-                        ui.label(RichText::new(format!("Cell {}", entry.cell_ref)).size(11.0).strong().monospace().color(fx_fg(theme)));
-                        ui.horizontal_wrapped(|ui| {
-                            ui.spacing_mut().item_spacing = Vec2::new(10.0, 4.0);
-                            Frame::new().fill(del_tint(theme)).corner_radius(CornerRadius::same(5)).inner_margin(Margin::symmetric(10, 5)).show(
-                                ui,
-                                |ui| {
-                                    ui.horizontal(|ui| {
-                                        ui.label(RichText::new(labels.old_formula).size(10.0).color(del_fg(theme)));
-                                        ui.label(RichText::new(&entry.old_formula).size(11.0).monospace().color(del_fg(theme)));
-                                    });
-                                },
-                            );
-                            ui.label(RichText::new("→").size(12.0).color(theme.text_muted));
-                            Frame::new().fill(add_tint(theme)).corner_radius(CornerRadius::same(5)).inner_margin(Margin::symmetric(10, 5)).show(
-                                ui,
-                                |ui| {
-                                    ui.horizontal(|ui| {
-                                        ui.label(RichText::new(labels.new_formula).size(10.0).color(add_fg(theme)));
-                                        ui.label(RichText::new(&entry.new_formula).size(11.0).monospace().strong().color(add_fg(theme)));
-                                    });
-                                },
-                            );
+            ui.vertical(|ui| {
+                ui.set_width(card_w);
+                ui.spacing_mut().item_spacing.y = 0.0;
+                Frame::new()
+                    .fill(theme.sidebar_bg)
+                    .corner_radius(CornerRadius { nw: 8, ne: 8, sw: 0, se: 0 })
+                    .inner_margin(Margin::symmetric(14, 8))
+                    .show(ui, |ui| {
+                        ui.set_width((card_w - 28.0).max(200.0));
+                        ui.horizontal(|ui| {
+                            summary_chip(ui, "fx", fx_fg(theme), fx_bg(theme));
+                            ui.add_space(4.0);
+                            ui.label(RichText::new(labels.formula_changes_title).size(11.5).strong().color(theme.text));
+                            ui.add_space(4.0);
+                            ui.label(RichText::new(format!("({})", entries.len())).size(11.0).monospace().color(theme.text_muted));
                         });
                     });
-                }
+                let (d, _) = ui.allocate_exact_size(Vec2::new(card_w, 1.0), Sense::hover());
+                ui.painter().rect_filled(d, 0.0, theme.divider);
+
+                Frame::new().inner_margin(Margin::symmetric(14, 10)).show(ui, |ui| {
+                    ui.set_width((card_w - 28.0).max(200.0));
+                    ui.spacing_mut().item_spacing.y = 10.0;
+                    for entry in entries {
+                        ui.vertical(|ui| {
+                            ui.spacing_mut().item_spacing.y = 4.0;
+                            ui.label(RichText::new(format!("Cell {}", entry.cell_ref)).size(11.0).strong().monospace().color(fx_fg(theme)));
+                            ui.horizontal_wrapped(|ui| {
+                                ui.spacing_mut().item_spacing = Vec2::new(10.0, 4.0);
+                                Frame::new().fill(del_tint(theme)).corner_radius(CornerRadius::same(5)).inner_margin(Margin::symmetric(10, 5)).show(
+                                    ui,
+                                    |ui| {
+                                        ui.horizontal(|ui| {
+                                            ui.label(RichText::new(labels.old_formula).size(10.0).color(del_fg(theme)));
+                                            ui.label(RichText::new(&entry.old_formula).size(11.0).monospace().color(del_fg(theme)));
+                                        });
+                                    },
+                                );
+                                ui.label(RichText::new("→").size(12.0).color(theme.text_muted));
+                                Frame::new().fill(add_tint(theme)).corner_radius(CornerRadius::same(5)).inner_margin(Margin::symmetric(10, 5)).show(
+                                    ui,
+                                    |ui| {
+                                        ui.horizontal(|ui| {
+                                            ui.label(RichText::new(labels.new_formula).size(10.0).color(add_fg(theme)));
+                                            ui.label(RichText::new(&entry.new_formula).size(11.0).monospace().strong().color(add_fg(theme)));
+                                        });
+                                    },
+                                );
+                            });
+                        });
+                    }
+                });
             });
         },
     );
