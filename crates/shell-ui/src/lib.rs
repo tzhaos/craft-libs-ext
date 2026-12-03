@@ -14,10 +14,12 @@ pub mod controls;
 pub mod island;
 pub mod overlays;
 pub mod palette;
+pub mod toast;
+pub mod updater_ui;
 
 pub use crate::controls::{
-    ButtonSpec, ButtonTone, ChipStyle, centered_row, craft_button, inverted_filter_chip, paint_hairline, paint_hairline_chip, segmented_toggle,
-    underline_tabs,
+    ButtonSpec, ButtonTone, CheckState, ChipStyle, centered_row, craft_button, intent_checkbox, inverted_filter_chip, paint_hairline,
+    paint_hairline_chip, segmented_toggle, underline_tabs,
 };
 pub use crate::island::{
     CRAFT_FOOTER_H, CRAFT_GAP, CRAFT_ISLAND_RADIUS, CRAFT_TITLE_H, IslandFooterSpec, SplitGutterSpec, island_frame, show_craft_island,
@@ -28,3 +30,8 @@ pub use crate::overlays::{
     show_command_palette_card, show_settings_shell,
 };
 pub use crate::palette::CraftPalette;
+pub use crate::toast::{ToastItem, ToastManager, ToastTone, show_toast_stack};
+pub use crate::updater_ui::{
+    UpdateActionButton, UpdateBannerModel, UpdateBannerTone, UpdatePrefsDraft, UpdateProgressBar, UpdateSettingsCopy, UpdateSettingsOutcome,
+    UpdateSettingsState, UpdateUiAction, show_update_settings_section, show_update_toast,
+};

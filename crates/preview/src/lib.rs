@@ -40,8 +40,9 @@ pub use crate::rich_doc::{
     VectorGraphicItem,
 };
 pub use crate::text_diff::{
-    FORCED_TEXT_PREVIEW_BYTES, LineKind, MAX_TEXT_DIFF_BYTES, SideBySideRow, TextDiffModel, UnifiedRow, compute_text_diff,
-    compute_text_diff_with_meta, decode_text_bytes, detect_line_ending, looks_binary, read_bounded_text_preview,
+    FORCED_TEXT_PREVIEW_BYTES, InlineSegment, LineKind, MAX_INLINE_DIFF_BYTES, MAX_TEXT_DIFF_BYTES, SideBySideRow, TextDiffModel, TextDiffOptions,
+    UnifiedRow, apply_hunk, compute_inline_char_diff, compute_text_diff, compute_text_diff_with_meta, compute_text_diff_with_options,
+    decode_text_bytes, detect_line_ending, format_unified_patch, looks_binary, read_bounded_text_preview,
 };
 
 /// Formats a byte count into a compact human-readable label (e.g. `42.5 MB`).

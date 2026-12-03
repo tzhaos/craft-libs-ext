@@ -1,0 +1,40 @@
+[package]
+name = "craft-app-kit"
+description = "Shared desktop runtime foundation for x-craft apps: OS CJK/monospace font discovery, i18n, atomic config & suite theme bridge, window icons, single-instance IPC, directory watcher, and file checksums"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+default = ["fonts", "i18n", "storage", "window-icon", "ipc", "watch", "checksum"]
+fonts = ["dep:egui", "dep:craft-icons"]
+i18n = ["dep:craft-i18n"]
+storage = ["dep:craft-atomic", "dep:dirs", "dep:serde", "dep:serde_json"]
+theme-bridge = ["storage", "dep:craft-theme", "dep:craft-theme-store", "dep:craft-ui"]
+window-icon = ["dep:egui", "dep:png"]
+ipc = ["dep:dirs", "dep:serde", "dep:serde_json"]
+watch = ["dep:notify"]
+checksum = ["dep:serde", "dep:sha2"]
+
+[dependencies]
+craft-atomic = { workspace = true, optional = true }
+craft-i18n = { workspace = true, optional = true }
+craft-icons = { workspace = true, optional = true }
+craft-theme = { workspace = true, optional = true }
+craft-theme-store = { workspace = true, optional = true }
+craft-ui = { workspace = true, optional = true }
+dirs = { workspace = true, optional = true }
+egui = { workspace = true, optional = true }
+notify = { workspace = true, optional = true }
+png = { workspace = true, optional = true }
+serde = { workspace = true, optional = true }
+serde_json = { workspace = true, optional = true }
+sha2 = { workspace = true, optional = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }

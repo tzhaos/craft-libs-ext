@@ -240,3 +240,43 @@ pub fn paint_hairline(ui: &mut Ui, color: Color32) {
     let (r, _) = ui.allocate_exact_size(Vec2::new(ui.available_width().max(1.0), 1.0), Sense::hover());
     ui.painter().rect_filled(r, 0.0, color);
 }
+
+/// Tri-state checkbox visual state (used for directory staging, selective extraction, and batch cleanup).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CheckState {
+    #[default]
+    Unchecked,
+    Checked,
+    Indeterminate,
+}
+
+/// Renders a crisp 15×15 tri-state checkbox aligned with the ArtCraft mineral palette.
+pub fn intent_checkbox(ui: &mut Ui, state: CheckState, palette: &CraftPalette) -> Response {
+    let (rect, mut resp) = ui.allocate_exact_size(Vec2::splat(15.0), Sense::click());
+    if resp.hovered() {
+        resp = resp.on_hover_cursor(CursorIcon::PointingHand);
+    }
+    let p = ui.painter();
+    let radius = CornerRadius::same(4);
+    match state {
+        CheckState::Unchecked => {
+            p.rect_filled(rect, radius, if resp.hovered() { palette.hover } else { palette.chip });
+            p.rect_stroke(rect, radius, Stroke::new(1.0, if resp.hovered() { palette.accent_border } else { palette.border }), StrokeKind::Inside);
+        }
+        CheckState::Checked => {
+            p.rect_filled(rect, radius, palette.accent);
+            let s = Stroke::new(1.7, palette.on_accent);
+            let p1 = Pos2::new(rect.min.x + 3.5, rect.center().y + 0.3);
+            let p2 = Pos2::new(rect.center().x - 0.8, rect.max.y - 4.0);
+            let p3 = Pos2::new(rect.max.x - 3.2, rect.min.y + 4.2);
+            p.line_segment([p1, p2], s);
+            p.line_segment([p2, p3], s);
+        }
+        CheckState::Indeterminate => {
+            p.rect_filled(rect, radius, palette.accent);
+            let y = rect.center().y;
+            p.line_segment([Pos2::new(rect.min.x + 3.5, y), Pos2::new(rect.max.x - 3.5, y)], Stroke::new(1.8, palette.on_accent));
+        }
+    }
+    resp
+}

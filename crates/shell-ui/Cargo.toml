@@ -12,3 +12,4 @@ workspace = true
 
 [dependencies]
 egui = { workspace = true }
+web-time = { workspace = true }

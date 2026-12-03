@@ -13,6 +13,22 @@ use similar::{ChangeTag, TextDiff};
 pub const MAX_TEXT_DIFF_BYTES: usize = 2 * 1024 * 1024;
 /// Default bounded byte cap for forced "View as Text" fallback preview (256 KiB).
 pub const FORCED_TEXT_PREVIEW_BYTES: usize = 256 * 1024;
+/// Maximum single-line length eligible for inline character-level diffing (protects against minified blobs).
+pub const MAX_INLINE_DIFF_BYTES: usize = 4_096;
+
+/// Normalization options for text diff comparison.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TextDiffOptions {
+    pub ignore_whitespace: bool,
+    pub ignore_case: bool,
+}
+
+/// One span inside a paired diff line indicating whether it changed relative to the opposite side.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InlineSegment {
+    pub emphasized: bool,
+    pub text: String,
+}
 
 /// A single row in a side-by-side diff table.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -180,6 +196,135 @@ pub fn compute_text_diff(old_text: &str, new_text: &str) -> TextDiffModel {
     compute_text_diff_with_meta(old_text, new_text, "UTF-8", "Plain Text".to_owned(), false)
 }
 
+/// Computes a text diff after applying optional whitespace and case normalization.
+#[must_use]
+pub fn compute_text_diff_with_options(
+    old_text: &str,
+    new_text: &str,
+    encoding_label: &'static str,
+    language: String,
+    options: TextDiffOptions,
+) -> TextDiffModel {
+    if !options.ignore_whitespace && !options.ignore_case {
+        return compute_text_diff_with_meta(old_text, new_text, encoding_label, language, false);
+    }
+    let norm_old = normalize_for_diff(old_text, options);
+    let norm_new = normalize_for_diff(new_text, options);
+    compute_text_diff_with_meta(&norm_old, &norm_new, encoding_label, language, false)
+}
+
+fn normalize_for_diff(text: &str, options: TextDiffOptions) -> String {
+    let mut out = String::with_capacity(text.len());
+    for (idx, line) in text.lines().enumerate() {
+        if idx > 0 {
+            out.push('\n');
+        }
+        let mut s = if options.ignore_whitespace { line.split_whitespace().collect::<Vec<_>>().join(" ") } else { line.to_owned() };
+        if options.ignore_case {
+            s = s.to_lowercase();
+        }
+        out.push_str(&s);
+    }
+    if text.ends_with('\n') {
+        out.push('\n');
+    }
+    out
+}
+
+/// Computes character-level inline emphasis segments for a paired deleted/added line.
+#[must_use]
+pub fn compute_inline_char_diff(old_line: &str, new_line: &str) -> (Vec<InlineSegment>, Vec<InlineSegment>) {
+    if old_line.len() > MAX_INLINE_DIFF_BYTES || new_line.len() > MAX_INLINE_DIFF_BYTES {
+        return (
+            vec![InlineSegment { emphasized: true, text: old_line.to_owned() }],
+            vec![InlineSegment { emphasized: true, text: new_line.to_owned() }],
+        );
+    }
+    let diff = TextDiff::from_chars(old_line, new_line);
+    let mut left = Vec::new();
+    let mut right = Vec::new();
+    for change in diff.iter_all_changes() {
+        let slice = change.value();
+        match change.tag() {
+            ChangeTag::Equal => {
+                push_inline_seg(&mut left, false, slice);
+                push_inline_seg(&mut right, false, slice);
+            }
+            ChangeTag::Delete => push_inline_seg(&mut left, true, slice),
+            ChangeTag::Insert => push_inline_seg(&mut right, true, slice),
+        }
+    }
+    (left, right)
+}
+
+fn push_inline_seg(target: &mut Vec<InlineSegment>, emphasized: bool, text: &str) {
+    if text.is_empty() {
+        return;
+    }
+    if let Some(last) = target.last_mut()
+        && last.emphasized == emphasized
+    {
+        last.text.push_str(text);
+    } else {
+        target.push(InlineSegment { emphasized, text: text.to_owned() });
+    }
+}
+
+/// Formats a standard unified `.patch` string from a [`TextDiffModel`].
+#[must_use]
+pub fn format_unified_patch(model: &TextDiffModel, left_title: &str, right_title: &str) -> String {
+    let mut out = format!("--- {left_title}\n+++ {right_title}\n");
+    for row in &model.unified {
+        let prefix = match row.kind {
+            LineKind::Unchanged | LineKind::Empty => ' ',
+            LineKind::Deleted => '-',
+            LineKind::Added => '+',
+        };
+        out.push(prefix);
+        out.push_str(&row.text);
+        out.push('\n');
+    }
+    out
+}
+
+/// Applies one hunk (`hunk_index` into `model.hunk_starts`) from Left -> Right (`left_to_right = true`)
+/// or Right -> Left (`left_to_right = false`), returning updated `(left_text, right_text)`.
+#[must_use]
+pub fn apply_hunk(model: &TextDiffModel, hunk_index: usize, left_to_right: bool) -> Option<(String, String)> {
+    let start_row = *model.hunk_starts.get(hunk_index)?;
+    let rows = &model.side_by_side;
+    let is_changed = |r: &SideBySideRow| r.left_kind != LineKind::Unchanged || r.right_kind != LineKind::Unchanged;
+    let mut end_row = start_row;
+    while end_row < rows.len() && is_changed(&rows[end_row]) {
+        end_row += 1;
+    }
+
+    let mut new_left = Vec::with_capacity(rows.len());
+    let mut new_right = Vec::with_capacity(rows.len());
+    for (idx, row) in rows.iter().enumerate() {
+        let in_target = idx >= start_row && idx < end_row;
+        if in_target && left_to_right {
+            if row.left_line.is_some() {
+                new_left.push(row.left_text.clone());
+                new_right.push(row.left_text.clone());
+            }
+        } else if in_target && !left_to_right {
+            if row.right_line.is_some() {
+                new_left.push(row.right_text.clone());
+                new_right.push(row.right_text.clone());
+            }
+        } else {
+            if row.left_line.is_some() {
+                new_left.push(row.left_text.clone());
+            }
+            if row.right_line.is_some() {
+                new_right.push(row.right_text.clone());
+            }
+        }
+    }
+    Some((new_left.join("\n"), new_right.join("\n")))
+}
+
 /// Forced bounded read-only text preview ("View as Text" escape hatch) for large or uncommon files.
 pub fn read_bounded_text_preview(repo_path: &str, file_path: &Path, max_bytes: usize) -> Result<TextDiffModel, String> {
     let mut f = std::fs::File::open(file_path).map_err(|e| format!("failed to open file: {e}"))?;
@@ -217,5 +362,30 @@ mod tests {
         let (decoded, enc) = decode_text_bytes(&gbk_bytes);
         assert!(decoded.contains("中文文本配置"));
         assert_eq!(enc.label(), "GB18030");
+    }
+
+    #[test]
+    fn inline_char_diff_hunk_merge_and_patch_export_work() {
+        let (left_segs, right_segs) = compute_inline_char_diff("let x = 1;", "let x = 42;");
+        assert!(left_segs.iter().any(|s| s.emphasized && s.text == "1"));
+        assert!(right_segs.iter().any(|s| s.emphasized && s.text == "42"));
+
+        let model = compute_text_diff("a\nold\nc\n", "a\nnew\nc\n");
+        let patch = format_unified_patch(&model, "a.txt", "b.txt");
+        assert!(patch.contains("-old\n+new\n"));
+
+        let (merged_l, merged_r) = apply_hunk(&model, 0, true).expect("apply hunk");
+        assert_eq!(merged_l, "a\nold\nc");
+        assert_eq!(merged_r, "a\nold\nc");
+
+        let norm = compute_text_diff_with_options(
+            "Hello   World\n",
+            "hello world\n",
+            "UTF-8",
+            "Plain Text".to_owned(),
+            TextDiffOptions { ignore_whitespace: true, ignore_case: true },
+        );
+        assert_eq!(norm.added_lines, 0);
+        assert_eq!(norm.deleted_lines, 0);
     }
 }
