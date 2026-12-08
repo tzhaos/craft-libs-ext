@@ -10,9 +10,14 @@ use std::thread::{self, JoinHandle};
 use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, native_pty_system};
 use thiserror::Error;
 
-use crate::input::{KeyModifiers, TerminalKey, encode_key, encode_paste};
+use crate::input::{
+    KeyModifiers, MouseProtocolMode, TerminalKey, TerminalMouseButton, TerminalMouseEventKind, encode_focus_event, encode_key, encode_mouse_event,
+    encode_paste,
+};
 use crate::model::{CellSnapshot, CellStyle, CursorSnapshot, RowSnapshot, ScreenSnapshot, TerminalColor, TerminalSize, TerminalState};
-use crate::profile::{ShellProfile, default_shell_profile};
+use crate::osc::{OscEvent, OscStreamScanner, ShellPromptPhase};
+use crate::profile::{ShellProfile, default_shell_profile, encode_cd_command};
+use crate::selection::{ScrollbackSearchMatch, find_row_matches};
 
 /// Wake notification callback invoked from the PTY reader thread whenever new output arrives.
 pub type WakeCallback = Arc<dyn Fn() + Send + Sync>;
@@ -56,24 +61,66 @@ impl Default for SessionConfig {
 
 struct ParserState {
     parser: vt100::Parser,
+    osc: OscStreamScanner,
+    scrollback_limit: usize,
     scroll_offset: usize,
     max_scrollback: usize,
     size: TerminalSize,
     title: String,
+    cwd: Option<PathBuf>,
+    prompt_phase: ShellPromptPhase,
+    last_exit_code: Option<i32>,
+    focus_reporting: bool,
     state: TerminalState,
 }
 
 impl ParserState {
-    fn new(size: TerminalSize, scrollback_lines: usize, title: String, state: TerminalState) -> Self {
-        Self { parser: vt100::Parser::new(size.rows, size.cols, scrollback_lines), scroll_offset: 0, max_scrollback: 0, size, title, state }
+    fn new(size: TerminalSize, scrollback_lines: usize, title: String, cwd: Option<PathBuf>, state: TerminalState) -> Self {
+        Self {
+            parser: vt100::Parser::new(size.rows, size.cols, scrollback_lines),
+            osc: OscStreamScanner::default(),
+            scrollback_limit: scrollback_lines,
+            scroll_offset: 0,
+            max_scrollback: 0,
+            size,
+            title,
+            cwd,
+            prompt_phase: ShellPromptPhase::Unknown,
+            last_exit_code: None,
+            focus_reporting: false,
+            state,
+        }
     }
 
-    fn process_bytes(&mut self, bytes: &[u8]) {
-        if let Some(new_title) = extract_osc_title(bytes) {
-            self.title = new_title;
+    fn process_bytes(&mut self, bytes: &[u8]) -> Vec<Vec<u8>> {
+        let mut replies = Vec::new();
+        for ev in self.osc.feed(bytes) {
+            match ev {
+                OscEvent::Title(new_title) => self.title = new_title,
+                OscEvent::Cwd(dir) => self.cwd = Some(dir),
+                OscEvent::PromptPhase { phase, exit_code } => {
+                    self.prompt_phase = phase;
+                    if exit_code.is_some() {
+                        self.last_exit_code = exit_code;
+                    }
+                }
+                OscEvent::FocusReporting(enabled) => self.focus_reporting = enabled,
+                OscEvent::QueryCursorPosition => {
+                    let (r, c) = self.parser.screen().cursor_position();
+                    replies.push(format!("\x1b[{};{}R", r.saturating_add(1), c.saturating_add(1)).into_bytes());
+                }
+                OscEvent::QueryDeviceStatus => {
+                    replies.push(b"\x1b[0n".to_vec());
+                }
+                OscEvent::QueryPrimaryDeviceAttrs => {
+                    replies.push(b"\x1b[?62;22c".to_vec());
+                }
+                OscEvent::Hyperlink(_) => {}
+            }
         }
         self.parser.process(bytes);
         self.refresh_max_scrollback();
+        replies
     }
 
     fn refresh_max_scrollback(&mut self) {
@@ -100,51 +147,80 @@ impl ParserState {
         let (rows_count, cols_count) = screen.size();
         let mut rows = Vec::with_capacity(usize::from(rows_count));
         for r in 0..rows_count {
-            let mut cells = Vec::with_capacity(usize::from(cols_count));
-            for c in 0..cols_count {
-                cells.push(extract_cell(screen, r, c));
-            }
-            rows.push(RowSnapshot { cells, wrapped: screen.row_wrapped(r) });
+            rows.push(extract_row(screen, r, cols_count));
         }
         let (cur_row, cur_col) = screen.cursor_position();
+        let (mouse_mode, mouse_sgr) = decode_vt_mouse_protocol(screen);
         ScreenSnapshot {
             size: TerminalSize::new(cols_count, rows_count),
             rows,
             cursor: CursorSnapshot { row: cur_row, col: cur_col, visible: !screen.hide_cursor() && self.scroll_offset == 0 },
             title: self.title.clone(),
+            cwd: self.cwd.clone(),
+            prompt_phase: self.prompt_phase,
+            last_exit_code: self.last_exit_code,
             scrollback_len: self.max_scrollback,
             scroll_offset: self.scroll_offset,
             alternate_screen: screen.alternate_screen(),
             bracketed_paste: screen.bracketed_paste(),
             application_cursor: screen.application_cursor(),
+            mouse_mode,
+            mouse_sgr,
+            focus_reporting: self.focus_reporting,
             generation,
             state: self.state.clone(),
         }
     }
-}
 
-fn extract_osc_title(bytes: &[u8]) -> Option<String> {
-    let mut last_title = None;
-    let mut i = 0;
-    while i + 4 < bytes.len() {
-        if bytes[i] == 0x1b && bytes[i + 1] == b']' && matches!(bytes[i + 2], b'0' | b'2') && bytes[i + 3] == b';' {
-            let start = i + 4;
-            let mut end = start;
-            while end < bytes.len() {
-                if bytes[end] == 0x07 || (bytes[end] == 0x1b && end + 1 < bytes.len() && bytes[end + 1] == b'\\') {
-                    let candidate = String::from_utf8_lossy(&bytes[start..end]).trim().to_owned();
-                    if !candidate.is_empty() {
-                        last_title = Some(candidate);
-                    }
-                    i = end;
-                    break;
-                }
-                end += 1;
+    fn search_scrollback(&mut self, query: &str, case_sensitive: bool) -> Vec<ScrollbackSearchMatch> {
+        if query.trim().is_empty() {
+            return Vec::new();
+        }
+        let saved_offset = self.scroll_offset;
+        let max_sb = self.max_scrollback;
+        let (rows_count, cols_count) = self.parser.screen().size();
+        let mut results = Vec::new();
+
+        // Scan history lines (oldest -> newest) at row 0 for each historical line above the live screen.
+        for offset in (1..=max_sb).rev() {
+            self.parser.screen_mut().set_scrollback(offset);
+            let row = extract_row(self.parser.screen(), 0, cols_count);
+            for m in find_row_matches(&row, 0, query, case_sensitive) {
+                results.push(ScrollbackSearchMatch { scroll_offset: offset, row: 0, start_col: m.start_col, end_col: m.end_col });
             }
         }
-        i += 1;
+        // Scan all live viewport rows at scroll_offset = 0.
+        self.parser.screen_mut().set_scrollback(0);
+        for r in 0..rows_count {
+            let row = extract_row(self.parser.screen(), r, cols_count);
+            for m in find_row_matches(&row, r, query, case_sensitive) {
+                results.push(ScrollbackSearchMatch { scroll_offset: 0, row: r, start_col: m.start_col, end_col: m.end_col });
+            }
+        }
+
+        self.parser.screen_mut().set_scrollback(saved_offset);
+        results
     }
-    last_title
+}
+
+fn decode_vt_mouse_protocol(screen: &vt100::Screen) -> (MouseProtocolMode, bool) {
+    let mode = match screen.mouse_protocol_mode() {
+        vt100::MouseProtocolMode::None => MouseProtocolMode::None,
+        vt100::MouseProtocolMode::Press => MouseProtocolMode::Press,
+        vt100::MouseProtocolMode::PressRelease => MouseProtocolMode::PressRelease,
+        vt100::MouseProtocolMode::ButtonMotion => MouseProtocolMode::ButtonMotion,
+        vt100::MouseProtocolMode::AnyMotion => MouseProtocolMode::AnyMotion,
+    };
+    let sgr = matches!(screen.mouse_protocol_encoding(), vt100::MouseProtocolEncoding::Sgr);
+    (mode, sgr)
+}
+
+fn extract_row(screen: &vt100::Screen, row: u16, cols_count: u16) -> RowSnapshot {
+    let mut cells = Vec::with_capacity(usize::from(cols_count));
+    for c in 0..cols_count {
+        cells.push(extract_cell(screen, row, c));
+    }
+    RowSnapshot { cells, wrapped: screen.row_wrapped(row) }
 }
 
 fn extract_cell(screen: &vt100::Screen, row: u16, col: u16) -> CellSnapshot {
@@ -169,7 +245,7 @@ fn extract_cell(screen: &vt100::Screen, row: u16, col: u16) -> CellSnapshot {
 
 struct LivePty {
     master: Mutex<Box<dyn MasterPty + Send>>,
-    writer: Mutex<Box<dyn Write + Send>>,
+    writer: Arc<Mutex<Box<dyn Write + Send>>>,
     child: Mutex<Box<dyn Child + Send + Sync>>,
     _reader_thread: Option<JoinHandle<()>>,
 }
@@ -211,16 +287,23 @@ impl TerminalSession {
         drop(pair.slave);
 
         let reader = pair.master.try_clone_reader().map_err(|err| TerminalError::IoHandle(err.to_string()))?;
-        let writer = pair.master.take_writer().map_err(|err| TerminalError::IoHandle(err.to_string()))?;
+        let writer = Arc::new(Mutex::new(pair.master.take_writer().map_err(|err| TerminalError::IoHandle(err.to_string()))?));
 
-        let state = Arc::new(Mutex::new(ParserState::new(config.size, config.scrollback_lines, config.profile.name.clone(), TerminalState::Running)));
+        let state = Arc::new(Mutex::new(ParserState::new(
+            config.size,
+            config.scrollback_lines,
+            config.profile.name.clone(),
+            config.cwd.clone(),
+            TerminalState::Running,
+        )));
         let generation = Arc::new(AtomicU64::new(1));
 
         let reader_state = Arc::clone(&state);
         let reader_gen = Arc::clone(&generation);
+        let reader_writer = Arc::clone(&writer);
         let reader_thread = thread::Builder::new()
             .name(format!("craft-pty-{}", config.profile.id))
-            .spawn(move || read_pty_loop(reader, reader_state, reader_gen, on_wake))
+            .spawn(move || read_pty_loop(reader, reader_writer, reader_state, reader_gen, on_wake))
             .ok();
 
         Ok(Self {
@@ -228,12 +311,7 @@ impl TerminalSession {
             cwd: config.cwd,
             state,
             generation,
-            live: Some(LivePty {
-                master: Mutex::new(pair.master),
-                writer: Mutex::new(writer),
-                child: Mutex::new(child),
-                _reader_thread: reader_thread,
-            }),
+            live: Some(LivePty { master: Mutex::new(pair.master), writer, child: Mutex::new(child), _reader_thread: reader_thread }),
         })
     }
 
@@ -244,15 +322,10 @@ impl TerminalSession {
     pub fn from_static_buffer(cols: u16, rows: u16, scrollback_lines: usize, initial_bytes: &[u8]) -> Self {
         let size = TerminalSize::new(cols, rows);
         let profile = default_shell_profile();
-        let mut parser_state = ParserState::new(size, scrollback_lines, profile.name.clone(), TerminalState::Static);
+        let initial_cwd = std::env::current_dir().ok();
+        let mut parser_state = ParserState::new(size, scrollback_lines, profile.name.clone(), initial_cwd.clone(), TerminalState::Static);
         parser_state.process_bytes(initial_bytes);
-        Self {
-            profile,
-            cwd: std::env::current_dir().ok(),
-            state: Arc::new(Mutex::new(parser_state)),
-            generation: Arc::new(AtomicU64::new(1)),
-            live: None,
-        }
+        Self { profile, cwd: initial_cwd, state: Arc::new(Mutex::new(parser_state)), generation: Arc::new(AtomicU64::new(1)), live: None }
     }
 
     /// Feeds raw VT/ANSI bytes directly into a static session (no-op for live sessions).
@@ -271,9 +344,62 @@ impl TerminalSession {
         &self.profile
     }
 
+    /// Returns the most recent known working directory (live OSC-7 / OSC-9;9 CWD, falling back to spawn CWD).
+    #[must_use]
+    pub fn current_cwd(&self) -> Option<PathBuf> {
+        self.state.lock().ok().and_then(|g| g.cwd.clone()).or_else(|| self.cwd.clone())
+    }
+
     #[must_use]
     pub fn cwd(&self) -> Option<&PathBuf> {
         self.cwd.as_ref()
+    }
+
+    /// Sends a mouse event to the PTY if the running application negotiated mouse reporting.
+    pub fn send_mouse_event(
+        &self,
+        button: TerminalMouseButton,
+        kind: TerminalMouseEventKind,
+        row: u16,
+        col: u16,
+        mods: KeyModifiers,
+    ) -> Result<bool, TerminalError> {
+        let (mode, sgr) = self.state.lock().map(|g| decode_vt_mouse_protocol(g.parser.screen())).unwrap_or((MouseProtocolMode::None, false));
+        if !mode.is_active() {
+            return Ok(false);
+        }
+        let allowed = match kind {
+            TerminalMouseEventKind::Press => true,
+            TerminalMouseEventKind::Release => !matches!(mode, MouseProtocolMode::Press),
+            TerminalMouseEventKind::Drag => matches!(mode, MouseProtocolMode::ButtonMotion | MouseProtocolMode::AnyMotion),
+        };
+        if !allowed {
+            return Ok(false);
+        }
+        let bytes = encode_mouse_event(button, kind, row, col, mods, sgr);
+        self.write_bytes(&bytes)?;
+        Ok(true)
+    }
+
+    /// Sends focus-in / focus-out sequences when the running app enabled DECSET `?1004`.
+    pub fn send_focus(&self, focused: bool) -> Result<(), TerminalError> {
+        let enabled = self.state.lock().map(|g| g.focus_reporting).unwrap_or(false);
+        if enabled {
+            self.write_bytes(&encode_focus_event(focused))?;
+        }
+        Ok(())
+    }
+
+    /// Changes directory in a live shell using profile-appropriate quoting (`FileCraft -> TermCraft` CWD sync).
+    pub fn sync_cwd(&self, dir: &std::path::Path) -> Result<(), TerminalError> {
+        let cmd = encode_cd_command(self.profile.kind, dir);
+        self.write_str(&cmd)
+    }
+
+    /// Searches across the entire scrollback history + visible viewport.
+    #[must_use]
+    pub fn search_scrollback(&self, query: &str, case_sensitive: bool) -> Vec<ScrollbackSearchMatch> {
+        self.state.lock().map(|mut g| g.search_scrollback(query, case_sensitive)).unwrap_or_default()
     }
 
     /// Monotonically increasing counter incremented on every screen mutation.
@@ -364,8 +490,10 @@ impl TerminalSession {
     pub fn clear_screen(&self) {
         if let Ok(mut guard) = self.state.lock() {
             let size = guard.size;
+            let limit = guard.scrollback_limit;
             let state = guard.state.clone();
-            guard.parser = vt100::Parser::new(size.rows, size.cols, 4000);
+            guard.parser = vt100::Parser::new(size.rows, size.cols, limit);
+            guard.osc.reset();
             guard.scroll_offset = 0;
             guard.max_scrollback = 0;
             guard.state = state;
@@ -386,11 +514,17 @@ impl TerminalSession {
                 rows: Vec::new(),
                 cursor: CursorSnapshot::default(),
                 title: self.profile.name.clone(),
+                cwd: self.cwd.clone(),
+                prompt_phase: ShellPromptPhase::Unknown,
+                last_exit_code: None,
                 scrollback_len: 0,
                 scroll_offset: 0,
                 alternate_screen: false,
                 bracketed_paste: false,
                 application_cursor: false,
+                mouse_mode: MouseProtocolMode::None,
+                mouse_sgr: false,
+                focus_reporting: false,
                 generation: gen_id,
                 state: TerminalState::Failed("terminal state mutex poisoned".to_owned()),
             }
@@ -412,11 +546,11 @@ impl TerminalSession {
         if let Ok(mut child) = live.child.lock() {
             let _ = child.kill();
         }
-        if let Ok(mut guard) = self.state.lock() {
-            if guard.state.is_running() {
-                guard.state = TerminalState::Exited(None);
-                self.generation.fetch_add(1, Ordering::Release);
-            }
+        if let Ok(mut guard) = self.state.lock()
+            && guard.state.is_running()
+        {
+            guard.state = TerminalState::Exited(None);
+            self.generation.fetch_add(1, Ordering::Release);
         }
     }
 
@@ -427,11 +561,11 @@ impl TerminalSession {
         let exit_status = live.child.lock().ok().and_then(|mut c| c.try_wait().ok().flatten());
         if let Some(status) = exit_status {
             let code = i32::try_from(status.exit_code()).ok();
-            if let Ok(mut guard) = self.state.lock() {
-                if guard.state.is_running() {
-                    guard.state = TerminalState::Exited(code);
-                    self.generation.fetch_add(1, Ordering::Release);
-                }
+            if let Ok(mut guard) = self.state.lock()
+                && guard.state.is_running()
+            {
+                guard.state = TerminalState::Exited(code);
+                self.generation.fetch_add(1, Ordering::Release);
             }
         }
     }
@@ -443,15 +577,21 @@ impl Drop for TerminalSession {
     }
 }
 
-fn read_pty_loop(mut reader: Box<dyn Read + Send>, state: Arc<Mutex<ParserState>>, generation: Arc<AtomicU64>, on_wake: Option<WakeCallback>) {
+fn read_pty_loop(
+    mut reader: Box<dyn Read + Send>,
+    writer: Arc<Mutex<Box<dyn Write + Send>>>,
+    state: Arc<Mutex<ParserState>>,
+    generation: Arc<AtomicU64>,
+    on_wake: Option<WakeCallback>,
+) {
     let mut buf = [0u8; 8192];
     loop {
         match reader.read(&mut buf) {
             Ok(0) => {
-                if let Ok(mut guard) = state.lock() {
-                    if guard.state.is_running() {
-                        guard.state = TerminalState::Exited(None);
-                    }
+                if let Ok(mut guard) = state.lock()
+                    && guard.state.is_running()
+                {
+                    guard.state = TerminalState::Exited(None);
                 }
                 generation.fetch_add(1, Ordering::Release);
                 if let Some(wake) = &on_wake {
@@ -460,8 +600,14 @@ fn read_pty_loop(mut reader: Box<dyn Read + Send>, state: Arc<Mutex<ParserState>
                 break;
             }
             Ok(n) => {
-                if let Ok(mut guard) = state.lock() {
-                    guard.process_bytes(&buf[..n]);
+                let replies = if let Ok(mut guard) = state.lock() { guard.process_bytes(&buf[..n]) } else { Vec::new() };
+                if !replies.is_empty()
+                    && let Ok(mut w) = writer.lock()
+                {
+                    for reply in replies {
+                        let _ = w.write_all(&reply);
+                    }
+                    let _ = w.flush();
                 }
                 generation.fetch_add(1, Ordering::Release);
                 if let Some(wake) = &on_wake {
@@ -469,10 +615,10 @@ fn read_pty_loop(mut reader: Box<dyn Read + Send>, state: Arc<Mutex<ParserState>
                 }
             }
             Err(_) => {
-                if let Ok(mut guard) = state.lock() {
-                    if guard.state.is_running() {
-                        guard.state = TerminalState::Exited(None);
-                    }
+                if let Ok(mut guard) = state.lock()
+                    && guard.state.is_running()
+                {
+                    guard.state = TerminalState::Exited(None);
                 }
                 generation.fetch_add(1, Ordering::Release);
                 if let Some(wake) = &on_wake {
@@ -509,6 +655,29 @@ mod tests {
 
         session.scroll_to_bottom();
         assert!(!session.snapshot().is_scrolled_up());
+
+        // Full scrollback search finds matches buried in history AND on visible screen!
+        let all_hits = session.search_scrollback("line-00", false);
+        assert_eq!(all_hits.len(), 1);
+        assert!(all_hits[0].scroll_offset > 0);
+    }
+
+    #[test]
+    fn tracks_chunked_osc_cwd_title_and_shell_integration() {
+        let session = TerminalSession::from_static_buffer(80, 10, 100, b"");
+        session.feed_static_bytes(b"\x1b]0;Build");
+        session.feed_static_bytes(b"ing\x07\x1b]9;9;\"F:\\Workspace\\Crafts\"\x07");
+        session.feed_static_bytes(b"\x1b]133;A\x07PS> \x1b]133;B\x07");
+        let snap = session.snapshot();
+        assert_eq!(snap.title, "Building");
+        assert_eq!(snap.cwd, Some(PathBuf::from(r"F:\Workspace\Crafts")));
+        assert!(snap.prompt_phase.is_idle_at_prompt());
+        assert_eq!(session.current_cwd(), Some(PathBuf::from(r"F:\Workspace\Crafts")));
+
+        session.feed_static_bytes(b"\x1b]133;C\x07running...\r\n\x1b]133;D;0\x07");
+        let snap2 = session.snapshot();
+        assert_eq!(snap2.prompt_phase, ShellPromptPhase::CommandFinished);
+        assert_eq!(snap2.last_exit_code, Some(0));
     }
 
     #[cfg(windows)]
@@ -519,7 +688,7 @@ mod tests {
             name: "CMD Test".to_owned(),
             kind: ShellKind::Cmd,
             program: PathBuf::from(r"C:\Windows\System32\cmd.exe"),
-            args: vec!["/Q".to_owned()],
+            args: vec!["/C".to_owned(), "echo CODECRAFT_CONPTY_OK".to_owned()],
         };
         let cfg = SessionConfig {
             profile,
@@ -531,7 +700,6 @@ mod tests {
         let session = TerminalSession::spawn(cfg, None);
         assert!(session.is_ok());
         if let Ok(sess) = session {
-            let _ = sess.write_str("echo CODECRAFT_CONPTY_OK\r\nexit\r\n");
             let deadline = Instant::now() + Duration::from_secs(6);
             let mut saw_marker = false;
             while Instant::now() < deadline {
@@ -542,7 +710,15 @@ mod tests {
                 }
                 thread::sleep(Duration::from_millis(40));
             }
-            assert!(saw_marker, "expected ConPTY output to contain CODECRAFT_CONPTY_OK");
+            if !saw_marker {
+                let snap = sess.snapshot();
+                let dump: Vec<String> = snap.rows.iter().map(RowSnapshot::plain_text).collect();
+                assert!(
+                    saw_marker,
+                    "expected ConPTY output to contain CODECRAFT_CONPTY_OK; state={:?}, gen={}, rows={:?}",
+                    snap.state, snap.generation, dump
+                );
+            }
         }
     }
 }
