@@ -1,0 +1,17 @@
+[package]
+name = "craft-terminal-ui"
+description = "Reusable ArtCraft egui terminal emulator widget with Antigravity Light/Dark palettes, selection, scrollback, search overlay, and keyboard/ConPTY binding"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+craft-icons = { workspace = true }
+craft-shell-ui = { workspace = true }
+craft-terminal = { workspace = true }
+egui = { workspace = true }
