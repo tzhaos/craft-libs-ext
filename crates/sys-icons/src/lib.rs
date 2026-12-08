@@ -5,11 +5,13 @@
 
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::{Mutex, OnceLock};
 
 #[cfg(windows)]
 mod windows_impl;
+
+const MAX_CACHE_ENTRIES: usize = 512;
 
 /// Decoded straight-RGBA8 icon image extracted from the host operating system.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -29,15 +31,53 @@ pub enum NativeIconSize {
     Large,
 }
 
+/// Standard OS Shell stock icon identifiers (e.g. `This PC`, `Local Drive`, `Network / NAS`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum NativeStockIcon {
+    ThisPc,
+    DriveFixed,
+    DriveNet,
+    ServerShare,
+    Folder,
+    RecycleBinEmpty,
+    RecycleBinFull,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 enum CacheKey {
     Folder { open: bool, size: NativeIconSize },
     Extension { ext: String, size: NativeIconSize },
+    RealPath { path: String, size: NativeIconSize },
+    Stock { kind: NativeStockIcon, size: NativeIconSize },
 }
 
-fn global_cache() -> &'static Mutex<HashMap<CacheKey, Option<NativeIconRgba>>> {
-    static CACHE: OnceLock<Mutex<HashMap<CacheKey, Option<NativeIconRgba>>>> = OnceLock::new();
-    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+#[derive(Default)]
+struct BoundedIconCache {
+    map: HashMap<CacheKey, NativeIconRgba>,
+    order: VecDeque<CacheKey>,
+}
+
+impl BoundedIconCache {
+    fn get(&self, key: &CacheKey) -> Option<NativeIconRgba> {
+        self.map.get(key).cloned()
+    }
+
+    fn insert(&mut self, key: CacheKey, val: NativeIconRgba) {
+        if !self.map.contains_key(&key) {
+            if self.map.len() >= MAX_CACHE_ENTRIES
+                && let Some(old) = self.order.pop_front()
+            {
+                self.map.remove(&old);
+            }
+            self.order.push_back(key.clone());
+        }
+        self.map.insert(key, val);
+    }
+}
+
+fn global_cache() -> &'static Mutex<BoundedIconCache> {
+    static CACHE: OnceLock<Mutex<BoundedIconCache>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(BoundedIconCache::default()))
 }
 
 fn normalize_extension(raw: &str) -> String {
@@ -51,20 +91,26 @@ fn normalize_extension(raw: &str) -> String {
     trimmed.to_ascii_lowercase()
 }
 
-/// Extracts the host OS native folder icon (closed or open), cached process-wide.
-#[must_use]
-pub fn folder_icon_rgba(open: bool, size: NativeIconSize) -> Option<NativeIconRgba> {
-    let key = CacheKey::Folder { open, size };
+fn cached_or_load(key: CacheKey, load: impl FnOnce() -> Option<NativeIconRgba>) -> Option<NativeIconRgba> {
     if let Ok(guard) = global_cache().lock()
         && let Some(cached) = guard.get(&key)
     {
-        return cached.clone();
+        return Some(cached);
     }
-    let loaded = load_folder_icon_uncached(open, size);
-    if let Ok(mut guard) = global_cache().lock() {
-        guard.insert(key, loaded.clone());
+    let loaded = load();
+    // Only cache successful icon extractions so transient failures do not poison the cache forever.
+    if let Some(ref icon) = loaded
+        && let Ok(mut guard) = global_cache().lock()
+    {
+        guard.insert(key, icon.clone());
     }
     loaded
+}
+
+/// Extracts the host OS native folder icon (closed or open), cached process-wide.
+#[must_use]
+pub fn folder_icon_rgba(open: bool, size: NativeIconSize) -> Option<NativeIconRgba> {
+    cached_or_load(CacheKey::Folder { open, size }, || load_folder_icon_uncached(open, size))
 }
 
 /// Extracts the host OS native file icon for an extension (e.g. `"zip"`, `"pdf"`, `"rs"`),
@@ -72,17 +118,7 @@ pub fn folder_icon_rgba(open: bool, size: NativeIconSize) -> Option<NativeIconRg
 #[must_use]
 pub fn file_icon_rgba(extension: &str, size: NativeIconSize) -> Option<NativeIconRgba> {
     let ext = normalize_extension(extension);
-    let key = CacheKey::Extension { ext: ext.clone(), size };
-    if let Ok(guard) = global_cache().lock()
-        && let Some(cached) = guard.get(&key)
-    {
-        return cached.clone();
-    }
-    let loaded = load_file_icon_uncached(&ext, size);
-    if let Ok(mut guard) = global_cache().lock() {
-        guard.insert(key, loaded.clone());
-    }
-    loaded
+    cached_or_load(CacheKey::Extension { ext: ext.clone(), size }, || load_file_icon_uncached(&ext, size))
 }
 
 /// Extracts the host OS native icon for a file name or virtual path (handles directories and
@@ -97,6 +133,24 @@ pub fn path_icon_rgba(file_name: &str, is_dir: bool, open: bool, size: NativeIco
     file_icon_rgba(ext, size)
 }
 
+/// Extracts the real OS Shell icon for an existing filesystem location (e.g. `Desktop`, `Downloads`,
+/// `Documents`, `Pictures`, `C:\`, `D:\`), cached process-wide. UNC network paths immediately return
+/// the network drive stock icon without blocking on offline hosts.
+#[must_use]
+pub fn real_path_icon_rgba(path: &str, size: NativeIconSize) -> Option<NativeIconRgba> {
+    if path.starts_with(r"\\") || path.starts_with("//") {
+        return stock_icon_rgba(NativeStockIcon::DriveNet, size);
+    }
+    let key = CacheKey::RealPath { path: path.to_ascii_lowercase(), size };
+    cached_or_load(key, || load_real_path_icon_uncached(path, size))
+}
+
+/// Extracts a standard OS Shell stock icon (`This PC`, `Local Disk`, `Network Drive`, etc.), cached process-wide.
+#[must_use]
+pub fn stock_icon_rgba(kind: NativeStockIcon, size: NativeIconSize) -> Option<NativeIconRgba> {
+    cached_or_load(CacheKey::Stock { kind, size }, || load_stock_icon_uncached(kind, size))
+}
+
 #[cfg(windows)]
 fn load_folder_icon_uncached(open: bool, size: NativeIconSize) -> Option<NativeIconRgba> {
     windows_impl::extract_shell_icon("", true, open, size)
@@ -107,6 +161,16 @@ fn load_file_icon_uncached(ext: &str, size: NativeIconSize) -> Option<NativeIcon
     windows_impl::extract_shell_icon(ext, false, false, size)
 }
 
+#[cfg(windows)]
+fn load_real_path_icon_uncached(path: &str, size: NativeIconSize) -> Option<NativeIconRgba> {
+    windows_impl::extract_real_path_icon(path, size)
+}
+
+#[cfg(windows)]
+fn load_stock_icon_uncached(kind: NativeStockIcon, size: NativeIconSize) -> Option<NativeIconRgba> {
+    windows_impl::extract_stock_icon(kind, size)
+}
+
 #[cfg(not(windows))]
 fn load_folder_icon_uncached(_open: bool, _size: NativeIconSize) -> Option<NativeIconRgba> {
     None
@@ -114,6 +178,16 @@ fn load_folder_icon_uncached(_open: bool, _size: NativeIconSize) -> Option<Nativ
 
 #[cfg(not(windows))]
 fn load_file_icon_uncached(_ext: &str, _size: NativeIconSize) -> Option<NativeIconRgba> {
+    None
+}
+
+#[cfg(not(windows))]
+fn load_real_path_icon_uncached(_path: &str, _size: NativeIconSize) -> Option<NativeIconRgba> {
+    None
+}
+
+#[cfg(not(windows))]
+fn load_stock_icon_uncached(_kind: NativeStockIcon, _size: NativeIconSize) -> Option<NativeIconRgba> {
     None
 }
 

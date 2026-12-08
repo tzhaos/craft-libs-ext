@@ -17,13 +17,14 @@ use windows_sys::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_DIRECTORY, FILE_ATT
 use windows_sys::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize};
 use windows_sys::Win32::UI::Controls::{HIMAGELIST, ILD_TRANSPARENT, ImageList_GetIcon};
 use windows_sys::Win32::UI::Shell::{
-    SHFILEINFOW, SHGFI_ICON, SHGFI_LARGEICON, SHGFI_OPENICON, SHGFI_SMALLICON, SHGFI_SYSICONINDEX, SHGFI_USEFILEATTRIBUTES, SHGetFileInfoW,
-    SHGetImageList, SHIL_EXTRALARGE, SHIL_LARGE,
+    SHFILEINFOW, SHGFI_ICON, SHGFI_LARGEICON, SHGFI_OPENICON, SHGFI_SMALLICON, SHGFI_SYSICONINDEX, SHGFI_USEFILEATTRIBUTES, SHGSI_ICON,
+    SHGSI_LARGEICON, SHGSI_SMALLICON, SHGSI_SYSICONINDEX, SHGetFileInfoW, SHGetImageList, SHGetStockIconInfo, SHIL_EXTRALARGE, SHIL_LARGE,
+    SHSTOCKICONINFO, SIID_DESKTOPPC, SIID_DRIVEFIXED, SIID_DRIVENET, SIID_FOLDER, SIID_RECYCLER, SIID_RECYCLERFULL, SIID_SERVERSHARE,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{DestroyIcon, GetIconInfo, HICON, ICONINFO};
 use windows_sys::core::GUID;
 
-use crate::{NativeIconRgba, NativeIconSize};
+use crate::{NativeIconRgba, NativeIconSize, NativeStockIcon};
 
 /// Official Win32 `IID_IImageList` (`{46EB5926-582E-4017-9FDF-E8998DAA0950}`).
 const IID_IIMAGE_LIST: GUID = GUID::from_u128(0x46eb_5926_582e_4017_9fdf_e899_8daa_0950);
@@ -120,20 +121,63 @@ pub(crate) fn extract_shell_icon(ext: &str, is_dir: bool, open: bool, size: Nati
     let attrs = if is_dir { FILE_ATTRIBUTE_DIRECTORY } else { FILE_ATTRIBUTE_NORMAL };
     let open_flag = if is_dir && open { SHGFI_OPENICON } else { 0 };
 
-    let hicon = extract_from_image_list(&wide, attrs, open_flag, size).or_else(|| extract_from_shgetfileinfo(&wide, attrs, open_flag, size))?;
+    let hicon =
+        extract_from_image_list(&wide, attrs, open_flag, true, size).or_else(|| extract_from_shgetfileinfo(&wide, attrs, open_flag, true, size))?;
     hicon_to_rgba(hicon.0)
 }
 
-fn extract_from_image_list(wide: &[u16], attrs: u32, open_flag: u32, size: NativeIconSize) -> Option<HiconGuard> {
-    // SAFETY: SHFILEINFOW is a plain C struct; zero-initialization is valid.
-    let mut shfi: SHFILEINFOW = unsafe { zeroed() };
-    let flags = SHGFI_USEFILEATTRIBUTES | SHGFI_SYSICONINDEX | open_flag;
-    // SAFETY: `wide` is null-terminated UTF-16 and `shfi` has valid size.
-    let ok = unsafe { SHGetFileInfoW(wide.as_ptr(), attrs, &mut shfi, size_of::<SHFILEINFOW>() as u32, flags) };
-    if ok == 0 {
-        return None;
+/// Extracts the exact native Windows Shell icon for a real existing filesystem path
+/// (e.g. `Desktop`, `Downloads`, `Documents`, `Pictures`, `C:\`, `D:\`) without virtual attributes.
+pub(crate) fn extract_real_path_icon(path: &str, size: NativeIconSize) -> Option<NativeIconRgba> {
+    let _com = ComGuard::enter();
+    let mut wide: Vec<u16> = path.encode_utf16().collect();
+    wide.push(0);
+
+    let hicon = extract_from_image_list(&wide, 0, 0, false, size).or_else(|| extract_from_shgetfileinfo(&wide, 0, 0, false, size))?;
+    hicon_to_rgba(hicon.0)
+}
+
+/// Extracts a standard Windows Shell stock icon (`SIID_DESKTOPPC`, `SIID_DRIVEFIXED`, etc.).
+pub(crate) fn extract_stock_icon(kind: NativeStockIcon, size: NativeIconSize) -> Option<NativeIconRgba> {
+    let _com = ComGuard::enter();
+    let siid = match kind {
+        NativeStockIcon::ThisPc => SIID_DESKTOPPC,
+        NativeStockIcon::DriveFixed => SIID_DRIVEFIXED,
+        NativeStockIcon::DriveNet => SIID_DRIVENET,
+        NativeStockIcon::ServerShare => SIID_SERVERSHARE,
+        NativeStockIcon::Folder => SIID_FOLDER,
+        NativeStockIcon::RecycleBinEmpty => SIID_RECYCLER,
+        NativeStockIcon::RecycleBinFull => SIID_RECYCLERFULL,
+    };
+
+    // SAFETY: SHSTOCKICONINFO is a plain Win32 C struct initialized with its exact cbSize.
+    let mut sii: SHSTOCKICONINFO = unsafe { zeroed() };
+    sii.cbSize = size_of::<SHSTOCKICONINFO>() as u32;
+    // SAFETY: Queries the system image list index for the requested stock icon ID.
+    let hr = unsafe { SHGetStockIconInfo(siid, SHGSI_SYSICONINDEX, &mut sii) };
+    if hr == S_OK
+        && let Some(hicon) = icon_from_sys_image_list(sii.iSysImageIndex, size)
+    {
+        return hicon_to_rgba(hicon.0);
     }
 
+    // Fallback directly to SHGSI_ICON if SHGetImageList is unavailable.
+    let size_flag = match size {
+        NativeIconSize::Small => SHGSI_SMALLICON,
+        NativeIconSize::Large => SHGSI_LARGEICON,
+    };
+    let mut fallback: SHSTOCKICONINFO = unsafe { zeroed() };
+    fallback.cbSize = size_of::<SHSTOCKICONINFO>() as u32;
+    // SAFETY: Queries a direct HICON owned by caller (destroyed via HiconGuard).
+    let hr_fb = unsafe { SHGetStockIconInfo(siid, SHGSI_ICON | size_flag, &mut fallback) };
+    if hr_fb != S_OK || fallback.hIcon.is_null() {
+        return None;
+    }
+    let guard = HiconGuard(fallback.hIcon);
+    hicon_to_rgba(guard.0)
+}
+
+fn icon_from_sys_image_list(sys_icon_idx: i32, size: NativeIconSize) -> Option<HiconGuard> {
     let il_bucket = match size {
         NativeIconSize::Small => SHIL_LARGE,
         NativeIconSize::Large => SHIL_EXTRALARGE,
@@ -147,18 +191,32 @@ fn extract_from_image_list(wide: &[u16], attrs: u32, open_flag: u32, size: Nativ
     let _list_guard = ComUnknownGuard(ppv);
 
     // SAFETY: Per MSDN SHGetImageList documentation, the returned IImageList* is also a valid HIMAGELIST.
-    let hicon = unsafe { ImageList_GetIcon(ppv as HIMAGELIST, shfi.iIcon, ILD_TRANSPARENT) };
+    let hicon = unsafe { ImageList_GetIcon(ppv as HIMAGELIST, sys_icon_idx, ILD_TRANSPARENT) };
     if hicon.is_null() { None } else { Some(HiconGuard(hicon)) }
 }
 
-fn extract_from_shgetfileinfo(wide: &[u16], attrs: u32, open_flag: u32, size: NativeIconSize) -> Option<HiconGuard> {
+fn extract_from_image_list(wide: &[u16], attrs: u32, open_flag: u32, use_attrs: bool, size: NativeIconSize) -> Option<HiconGuard> {
+    // SAFETY: SHFILEINFOW is a plain C struct; zero-initialization is valid.
+    let mut shfi: SHFILEINFOW = unsafe { zeroed() };
+    let attr_flag = if use_attrs { SHGFI_USEFILEATTRIBUTES } else { 0 };
+    let flags = attr_flag | SHGFI_SYSICONINDEX | open_flag;
+    // SAFETY: `wide` is null-terminated UTF-16 and `shfi` has valid size.
+    let ok = unsafe { SHGetFileInfoW(wide.as_ptr(), attrs, &mut shfi, size_of::<SHFILEINFOW>() as u32, flags) };
+    if ok == 0 {
+        return None;
+    }
+    icon_from_sys_image_list(shfi.iIcon, size)
+}
+
+fn extract_from_shgetfileinfo(wide: &[u16], attrs: u32, open_flag: u32, use_attrs: bool, size: NativeIconSize) -> Option<HiconGuard> {
     // SAFETY: SHFILEINFOW is a plain C struct; zero-initialization is valid.
     let mut shfi: SHFILEINFOW = unsafe { zeroed() };
     let size_flag = match size {
         NativeIconSize::Small => SHGFI_SMALLICON,
         NativeIconSize::Large => SHGFI_LARGEICON,
     };
-    let flags = SHGFI_USEFILEATTRIBUTES | SHGFI_ICON | size_flag | open_flag;
+    let attr_flag = if use_attrs { SHGFI_USEFILEATTRIBUTES } else { 0 };
+    let flags = attr_flag | SHGFI_ICON | size_flag | open_flag;
     // SAFETY: `wide` is null-terminated UTF-16 and `shfi` has valid size.
     let ok = unsafe { SHGetFileInfoW(wide.as_ptr(), attrs, &mut shfi, size_of::<SHFILEINFOW>() as u32, flags) };
     if ok == 0 || shfi.hIcon.is_null() { None } else { Some(HiconGuard(shfi.hIcon)) }

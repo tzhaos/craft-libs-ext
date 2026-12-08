@@ -27,11 +27,16 @@ craft-encoding = { path = "crates/encoding" }
 craft-fs-tree = { path = "crates/fs-tree" }
 craft-fs-tree-ui = { path = "crates/fs-tree-ui" }
 craft-icons = { path = "crates/icons" }
+craft-sys-clipboard = { path = "crates/sys-clipboard" }
 craft-sys-icons = { path = "crates/sys-icons" }
+craft-sys-net = { path = "crates/sys-net" }
+craft-win-shell = { path = "crates/win-shell" }
 craft-syntax = { path = "crates/syntax" }
 craft-preview = { path = "crates/preview" }
 craft-preview-ui = { path = "crates/preview-ui" }
 craft-shell-ui = { path = "crates/shell-ui" }
+craft-terminal = { path = "crates/terminal" }
+craft-terminal-ui = { path = "crates/terminal-ui" }
 craft-updater = { path = "crates/updater" }
 craft-xtask = { path = "crates/xtask-kit" }
 
@@ -78,8 +83,10 @@ lucide-icons = "1.86"
 notify = "9.0"
 nucleo-matcher = "0.3"
 png = "0.18"
+portable-pty = "0.9"
 proptest = "1"
 resvg = { version = "0.48", default-features = false }
+rusqlite = { version = "0.35", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
@@ -89,6 +96,7 @@ tempfile = "3"
 thiserror = "2"
 tiny-skia = "0.12"
 ureq = { version = "3.4", default-features = false, features = ["rustls-no-provider", "_ring", "gzip", "platform-verifier"] }
+vt100 = "0.16"
 web-time = "1.1"
 windows-sys = "0.61"
 zip = { version = "9", default-features = false, features = ["deflate-flate2"] }

@@ -14,12 +14,15 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
-pub use craft_sys_icons::{NativeIconRgba, NativeIconSize};
+mod fluent;
+
+pub use craft_sys_icons::{NativeIconRgba, NativeIconSize, NativeStockIcon};
 use egui::epaint::text::{FontInsert, FontPriority, InsertFontFamily};
 use egui::{
-    Align2, Color32, ColorImage, Context, CornerRadius, FontData, FontFamily, FontId, Id, Painter, Pos2, Rect, Stroke, StrokeKind, TextureHandle,
+    Color32, ColorImage, Context, CornerRadius, FontData, FontFamily, FontId, Id, Painter, Pos2, Rect, Stroke, StrokeKind, TextureHandle,
     TextureOptions, Vec2,
 };
+pub use fluent::{FluentColorIcon, FluentDuotoneIcon, FluentUiIcon, paint_fluent_color, paint_fluent_duotone, paint_fluent_ui};
 pub use lucide_icons::{Icon as LucideIcon, LUCIDE_FONT_BYTES};
 use resvg::usvg;
 use tiny_skia::{Pixmap, Transform};
@@ -58,14 +61,21 @@ pub fn ensure_lucide_font_installed(ctx: &Context) {
     ));
 }
 
-/// Paints any official [`LucideIcon`] centered inside `rect` in semantic `color`.
+/// Paints any official [`LucideIcon`] optically centered inside `rect` in semantic `color`.
+///
+/// Uses `galley.mesh_bounds.center()` rather than `Align2::CENTER_CENTER` because `lucide.ttf`
+/// has asymmetric ascender/descender font metrics that otherwise shift icon glyphs ~2px upward
+/// relative to adjacent CJK/Latin text and surrounding button geometry.
 pub fn paint_lucide(painter: &Painter, rect: Rect, icon: LucideIcon, color: Color32) {
     ensure_lucide_font_installed(painter.ctx());
     let size = rect.width().min(rect.height()).max(8.0);
     let glyph = char::from(icon).to_string();
     let font = FontId::new(size, FontFamily::Name(LUCIDE_FONT_FAMILY.into()));
-    let center = Pos2::new(rect.center().x.round(), rect.center().y.round());
-    painter.text(center, Align2::CENTER_CENTER, glyph, font, color);
+    let galley = painter.layout_no_wrap(glyph, font, color);
+    let mb = galley.mesh_bounds;
+    let center_offset = if mb.is_finite() && mb.width() > 0.5 && mb.height() > 0.5 { mb.center().to_vec2() } else { galley.size() * 0.5 };
+    let pos = Pos2::new((rect.center().x - center_offset.x).round(), (rect.center().y - center_offset.y).round());
+    painter.galley(pos, galley, color);
 }
 
 /// Curated full-color file and folder icons sourced from MIT-licensed `vscode-material-icon-theme`.
@@ -394,7 +404,7 @@ fn asset_extension_icon(ext: &str) -> FileIcon {
 /// Resolves a semantic colorful Material folder icon for directory `name` and open/closed state.
 #[must_use]
 pub fn folder_icon_for_name(name: &str, open: bool) -> FileIcon {
-    let seg = name.trim_matches('/').rsplit('/').next().unwrap_or(name).to_ascii_lowercase();
+    let seg = name.trim_matches(['/', '\\']).rsplit(['/', '\\']).next().unwrap_or(name).to_ascii_lowercase();
     let pair = match seg.as_str() {
         "src" | "crates" | "lib" | "libs" | "packages" => (FileIcon::FolderSrc, FileIcon::FolderSrcOpen),
         "docs" | "doc" | "documentation" => (FileIcon::FolderDocs, FileIcon::FolderDocsOpen),
@@ -552,44 +562,136 @@ pub fn paint_file_icon(painter: &Painter, rect: Rect, icon: FileIcon) {
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 enum NativeTexKey {
-    Folder { open: bool, size: NativeIconSize },
-    Extension { ext: String, size: NativeIconSize },
+    Folder { open: bool, px: u32 },
+    Extension { ext: String, px: u32 },
+    RealPath { path: String, px: u32 },
+    Stock { kind: NativeStockIcon, px: u32 },
+}
+
+const MAX_NATIVE_TEXTURES: usize = 384;
+
+#[derive(Default)]
+struct BoundedNativeTextures {
+    map: HashMap<NativeTexKey, TextureHandle>,
+    order: std::collections::VecDeque<NativeTexKey>,
 }
 
 #[derive(Clone, Default)]
 struct NativeTextureCache {
-    entries: Arc<Mutex<HashMap<NativeTexKey, Option<TextureHandle>>>>,
+    entries: Arc<Mutex<BoundedNativeTextures>>,
 }
 
-fn native_size_for_rect(rect: Rect, ppp: f32) -> NativeIconSize {
-    let physical = rect.width().min(rect.height()) * ppp;
-    if physical > 30.0 { NativeIconSize::Large } else { NativeIconSize::Small }
+fn native_size_for_px(px: u32) -> NativeIconSize {
+    if px > 30 { NativeIconSize::Large } else { NativeIconSize::Small }
+}
+
+/// Snaps an icon draw rectangle to exact physical device pixels so 1px icon strokes never
+/// alias or clip on fractional DPI scales (125%, 150%, 175%).
+fn snap_icon_rect(rect: Rect, size_pt: f32, ppp: f32) -> (Rect, u32) {
+    let ppp = ppp.clamp(1.0, 4.0);
+    let px = (size_pt * ppp).round().clamp(12.0, 128.0) as u32;
+    let snapped_w = px as f32 / ppp;
+    let min_x = ((rect.center().x - snapped_w * 0.5) * ppp).round() / ppp;
+    let min_y = ((rect.center().y - snapped_w * 0.5) * ppp).round() / ppp;
+    (Rect::from_min_size(Pos2::new(min_x, min_y), Vec2::splat(snapped_w)), px)
+}
+
+/// Premultiplied area-average resampler for crisp downscaling of native Windows Shell bitmaps
+/// (e.g. `32×32` -> `20×20` at 125% DPI) without dropping 1px top/bottom borders.
+fn resample_rgba_area(src: &[u8], sw: u32, sh: u32, dw: u32, dh: u32) -> Vec<u8> {
+    if sw == dw && sh == dh {
+        return src.to_vec();
+    }
+    let mut dst = vec![0_u8; (dw as usize) * (dh as usize) * 4];
+    let sx_scale = sw as f32 / dw as f32;
+    let sy_scale = sh as f32 / dh as f32;
+    for dy in 0..dh {
+        let y0 = dy as f32 * sy_scale;
+        let y1 = (dy + 1) as f32 * sy_scale;
+        let iy0 = (y0.floor() as u32).min(sh.saturating_sub(1));
+        let iy1 = (y1.ceil() as u32).min(sh).max(iy0 + 1);
+        for dx in 0..dw {
+            let x0 = dx as f32 * sx_scale;
+            let x1 = (dx + 1) as f32 * sx_scale;
+            let ix0 = (x0.floor() as u32).min(sw.saturating_sub(1));
+            let ix1 = (x1.ceil() as u32).min(sw).max(ix0 + 1);
+
+            let mut acc_r = 0.0_f32;
+            let mut acc_g = 0.0_f32;
+            let mut acc_b = 0.0_f32;
+            let mut acc_a = 0.0_f32;
+            let mut acc_w = 0.0_f32;
+
+            for sy in iy0..iy1 {
+                let wy = ((sy + 1) as f32).min(y1) - (sy as f32).max(y0);
+                if wy <= 0.0 {
+                    continue;
+                }
+                for sx in ix0..ix1 {
+                    let wx = ((sx + 1) as f32).min(x1) - (sx as f32).max(x0);
+                    if wx <= 0.0 {
+                        continue;
+                    }
+                    let w = wx * wy;
+                    let idx = ((sy * sw + sx) as usize) * 4;
+                    let a = f32::from(src[idx + 3]) / 255.0;
+                    acc_r += f32::from(src[idx]) * a * w;
+                    acc_g += f32::from(src[idx + 1]) * a * w;
+                    acc_b += f32::from(src[idx + 2]) * a * w;
+                    acc_a += a * w;
+                    acc_w += w;
+                }
+            }
+            let out_idx = ((dy * dw + dx) as usize) * 4;
+            if acc_w > 0.0 && acc_a > 1e-4 {
+                let norm_a = (acc_a / acc_w).clamp(0.0, 1.0);
+                dst[out_idx] = (acc_r / acc_a).round().clamp(0.0, 255.0) as u8;
+                dst[out_idx + 1] = (acc_g / acc_a).round().clamp(0.0, 255.0) as u8;
+                dst[out_idx + 2] = (acc_b / acc_a).round().clamp(0.0, 255.0) as u8;
+                dst[out_idx + 3] = (norm_a * 255.0).round().clamp(0.0, 255.0) as u8;
+            }
+        }
+    }
+    dst
 }
 
 fn resolve_native_texture(ctx: &Context, key: NativeTexKey) -> Option<egui::TextureId> {
     let cache_id = Id::NULL.with(NATIVE_CACHE_KEY);
     let cache = ctx.data_mut(|d| d.get_temp_mut_or_default::<NativeTextureCache>(cache_id).clone());
     if let Ok(guard) = cache.entries.lock()
-        && let Some(entry) = guard.get(&key)
+        && let Some(handle) = guard.map.get(&key)
     {
-        return entry.as_ref().map(TextureHandle::id);
+        return Some(handle.id());
     }
 
-    let raw = match &key {
-        NativeTexKey::Folder { open, size } => craft_sys_icons::folder_icon_rgba(*open, *size),
-        NativeTexKey::Extension { ext, size } => craft_sys_icons::file_icon_rgba(ext, *size),
+    let (raw, target_px) = match &key {
+        NativeTexKey::Folder { open, px } => (craft_sys_icons::folder_icon_rgba(*open, native_size_for_px(*px)), *px),
+        NativeTexKey::Extension { ext, px } => (craft_sys_icons::file_icon_rgba(ext, native_size_for_px(*px)), *px),
+        NativeTexKey::RealPath { path, px } => (craft_sys_icons::real_path_icon_rgba(path, native_size_for_px(*px)), *px),
+        NativeTexKey::Stock { kind, px } => (craft_sys_icons::stock_icon_rgba(*kind, native_size_for_px(*px)), *px),
     };
     let handle = raw.and_then(|icon| {
-        let w = usize::try_from(icon.width).ok()?;
-        let h = usize::try_from(icon.height).ok()?;
-        let img = ColorImage::from_rgba_unmultiplied([w, h], &icon.rgba);
+        if icon.width == 0 || icon.height == 0 {
+            return None;
+        }
+        let rgba = resample_rgba_area(&icon.rgba, icon.width, icon.height, target_px, target_px);
+        let px_usize = usize::try_from(target_px).ok()?;
+        let img = ColorImage::from_rgba_unmultiplied([px_usize, px_usize], &rgba);
         Some(ctx.load_texture(format!("craft_sys_{key:?}"), img, TextureOptions::LINEAR))
-    });
-    let tex_id = handle.as_ref().map(TextureHandle::id);
+    })?;
+    let tex_id = handle.id();
     if let Ok(mut guard) = cache.entries.lock() {
-        guard.insert(key, handle);
+        if !guard.map.contains_key(&key) {
+            if guard.map.len() >= MAX_NATIVE_TEXTURES
+                && let Some(old) = guard.order.pop_front()
+            {
+                guard.map.remove(&old);
+            }
+            guard.order.push_back(key.clone());
+        }
+        guard.map.insert(key, handle);
     }
-    tex_id
+    Some(tex_id)
 }
 
 /// Paints the host OS native icon for a file path (no disk access), falling back to Material SVG
@@ -597,10 +699,9 @@ fn resolve_native_texture(ctx: &Context, key: NativeTexKey) -> Option<egui::Text
 pub fn paint_native_file_icon(painter: &Painter, rect: Rect, path: &str) {
     let ctx = painter.ctx();
     let size_pt = rect.width().min(rect.height()).max(8.0);
-    let size = native_size_for_rect(rect, ctx.pixels_per_point().clamp(1.0, 4.0));
+    let (draw_rect, px) = snap_icon_rect(rect, size_pt, ctx.pixels_per_point());
     let ext = Path::new(path).extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
-    if let Some(tex_id) = resolve_native_texture(ctx, NativeTexKey::Extension { ext, size }) {
-        let draw_rect = Rect::from_center_size(Pos2::new(rect.center().x.round(), rect.center().y.round()), Vec2::splat(size_pt));
+    if let Some(tex_id) = resolve_native_texture(ctx, NativeTexKey::Extension { ext, px }) {
         painter.image(tex_id, draw_rect, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
     } else {
         paint_file_icon(painter, rect, file_icon_for_path(path));
@@ -611,12 +712,38 @@ pub fn paint_native_file_icon(painter: &Painter, rect: Rect, path: &str) {
 pub fn paint_native_folder_icon(painter: &Painter, rect: Rect, name: &str, open: bool) {
     let ctx = painter.ctx();
     let size_pt = rect.width().min(rect.height()).max(8.0);
-    let size = native_size_for_rect(rect, ctx.pixels_per_point().clamp(1.0, 4.0));
-    if let Some(tex_id) = resolve_native_texture(ctx, NativeTexKey::Folder { open, size }) {
-        let draw_rect = Rect::from_center_size(Pos2::new(rect.center().x.round(), rect.center().y.round()), Vec2::splat(size_pt));
+    let (draw_rect, px) = snap_icon_rect(rect, size_pt, ctx.pixels_per_point());
+    if let Some(tex_id) = resolve_native_texture(ctx, NativeTexKey::Folder { open, px }) {
         painter.image(tex_id, draw_rect, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
     } else {
         paint_file_icon(painter, rect, folder_icon_for_name(name, open));
+    }
+}
+
+/// Paints a real existing filesystem location's native OS Shell icon (`Desktop`, `Downloads`,
+/// `Documents`, `Pictures`, `C:\`, `D:\`, etc.), falling back to generic folder/file icon.
+pub fn paint_native_real_path_icon(painter: &Painter, rect: Rect, path: &str, is_dir: bool) {
+    let ctx = painter.ctx();
+    let size_pt = rect.width().min(rect.height()).max(8.0);
+    let (draw_rect, px) = snap_icon_rect(rect, size_pt, ctx.pixels_per_point());
+    if let Some(tex_id) = resolve_native_texture(ctx, NativeTexKey::RealPath { path: path.to_ascii_lowercase(), px }) {
+        painter.image(tex_id, draw_rect, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
+    } else if is_dir {
+        paint_native_folder_icon(painter, rect, path, false);
+    } else {
+        paint_native_file_icon(painter, rect, path);
+    }
+}
+
+/// Paints a standard OS Shell stock icon (`This PC`, `DriveFixed`, `DriveNet`, `RecycleBinEmpty`, etc.).
+pub fn paint_native_stock_icon(painter: &Painter, rect: Rect, kind: NativeStockIcon) {
+    let ctx = painter.ctx();
+    let size_pt = rect.width().min(rect.height()).max(8.0);
+    let (draw_rect, px) = snap_icon_rect(rect, size_pt, ctx.pixels_per_point());
+    if let Some(tex_id) = resolve_native_texture(ctx, NativeTexKey::Stock { kind, px }) {
+        painter.image(tex_id, draw_rect, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
+    } else {
+        paint_lucide(painter, rect, LucideIcon::HardDrive, Color32::from_gray(120));
     }
 }
 
