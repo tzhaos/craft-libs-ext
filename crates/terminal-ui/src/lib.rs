@@ -12,7 +12,7 @@ pub mod render;
 pub mod state;
 pub mod widget;
 
-pub use crate::palette::TerminalTheme;
+pub use crate::palette::{TerminalTheme, TerminalThemePreset};
 pub use crate::render::CellMetrics;
 pub use crate::state::{TerminalAction, TerminalViewState};
 pub use crate::widget::TerminalWidget;
