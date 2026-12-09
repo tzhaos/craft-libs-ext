@@ -9,7 +9,10 @@
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
 
+#[cfg(windows)]
+mod ntfs_scan;
 #[cfg(windows)]
 mod shell_menu;
 #[cfg(windows)]
@@ -382,6 +385,87 @@ pub fn native_volume_filesystem(root: &Path) -> Option<String> {
     }
 }
 
+/// Single directory child returned in bulk by `NtQueryDirectoryFile` (`FileIdFullDirectoryInformation`),
+/// providing logical size, physical allocation size, NTFS `file_id`, attributes, and mtime with
+/// **zero per-file `CreateFileW` handles**.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FastDirEntry {
+    pub name: String,
+    pub logical_bytes: u64,
+    pub allocated_bytes: u64,
+    pub modified_epoch: u64,
+    pub file_attributes: u32,
+    pub file_id: u64,
+}
+
+/// Single file/directory link parsed directly from raw NTFS `$MFT` records.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MftRawEntry {
+    pub frn: u64,
+    pub parent_frn: u64,
+    pub name: String,
+    pub is_dir: bool,
+    pub logical_bytes: u64,
+    pub allocated_bytes: u64,
+    pub modified_epoch: u64,
+    pub file_attributes: u32,
+    pub link_count: u32,
+    pub is_secondary_hardlink: bool,
+}
+
+/// Output of a raw NTFS `$MFT` linear scan pass.
+#[derive(Debug)]
+pub struct MftScanOutput {
+    pub root_frn: u64,
+    pub entries: Vec<MftRawEntry>,
+}
+
+/// Returns `true` if the current Windows process holds Administrator elevation.
+#[must_use]
+pub fn native_is_elevated() -> bool {
+    #[cfg(windows)]
+    {
+        ntfs_scan::is_process_elevated()
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
+/// Reads all immediate entries of `dir` in 64 KB kernel batches via `NtQueryDirectoryFile`
+/// (`FileIdFullDirectoryInformation`, falling back to `FileFullDirectoryInformation` on FAT32/exFAT/SMB).
+/// Never opens handles to individual child files (zero antivirus hook overhead, zero cloud hydration).
+pub fn native_read_dir_bulk_fast(dir: &Path, scratch_buf: &mut Vec<u8>) -> Result<Vec<FastDirEntry>, String> {
+    #[cfg(windows)]
+    {
+        ntfs_scan::read_dir_bulk_fast(dir, scratch_buf)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (dir, scratch_buf);
+        Err("Unsupported on non-Windows".to_owned())
+    }
+}
+
+/// Performs a WizTree-style sequential raw NTFS `$MFT` scan on `drive_letter` (e.g. `'C'`).
+/// Requires Administrator elevation; returns `Err` cleanly if access is denied or the volume is non-NTFS.
+pub fn native_scan_ntfs_mft(
+    drive_letter: char,
+    cancel: &AtomicBool,
+    on_progress: &(dyn Fn(u64, u64) + Sync),
+) -> Result<MftScanOutput, String> {
+    #[cfg(windows)]
+    {
+        ntfs_scan::scan_ntfs_mft(drive_letter, cancel, on_progress)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (drive_letter, cancel, on_progress);
+        Err("Unsupported on non-Windows".to_owned())
+    }
+}
+
 /// Formats the Explorer context-menu command argument safely so drive roots (`C:\`) do not
 /// escape the closing quote (`"C:\."`).
 #[must_use]
@@ -434,6 +518,31 @@ mod tests {
         assert_eq!(info_a.file_index, info_b.file_index);
         assert_eq!(info_a.link_count, 2);
         assert!(info_a.allocated_bytes >= 4096);
+
+        let _ = std::fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn bulk_nt_query_dir_returns_sizes_and_matching_hardlink_file_ids() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = std::env::temp_dir().join(format!("craft_win_shell_bulk_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir)?;
+        let a = dir.join("alpha.bin");
+        let b = dir.join("beta.bin");
+        std::fs::write(&a, vec![0xCD_u8; 16 * 1024])?;
+        std::fs::hard_link(&a, &b)?;
+
+        let mut buf = vec![0_u8; 64 * 1024];
+        let entries = super::native_read_dir_bulk_fast(&dir, &mut buf)?;
+        assert_eq!(entries.len(), 2);
+        let ea = entries.iter().find(|e| e.name == "alpha.bin").ok_or("alpha missing")?;
+        let eb = entries.iter().find(|e| e.name == "beta.bin").ok_or("beta missing")?;
+        assert_eq!(ea.logical_bytes, 16 * 1024);
+        assert!(ea.allocated_bytes >= 16 * 1024);
+        assert!(ea.file_id != 0);
+        assert_eq!(ea.file_id, eb.file_id, "NTFS hardlinks must share identical FileId");
 
         let _ = std::fs::remove_dir_all(&dir);
         Ok(())
