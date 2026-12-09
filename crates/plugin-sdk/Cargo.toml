@@ -1,0 +1,21 @@
+[package]
+name = "craft-plugin-sdk"
+description = "Shared plugin manifest, capability router, declarative UI slots, Schema-Driven Settings, CraftVerb bus, and sidecar IPC/shared-surface protocol for the CraftSuite ecosystem"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+toml = { workspace = true }
+web-time = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }

@@ -27,6 +27,7 @@ craft-encoding = { path = "crates/encoding" }
 craft-fs-tree = { path = "crates/fs-tree" }
 craft-fs-tree-ui = { path = "crates/fs-tree-ui" }
 craft-icons = { path = "crates/icons" }
+craft-plugin-sdk = { path = "crates/plugin-sdk" }
 craft-sys-clipboard = { path = "crates/sys-clipboard" }
 craft-sys-icons = { path = "crates/sys-icons" }
 craft-sys-net = { path = "crates/sys-net" }
@@ -95,6 +96,7 @@ syntect = { version = "5.3", default-features = false, features = ["default-fanc
 tempfile = "3"
 thiserror = "2"
 tiny-skia = "0.12"
+toml = "1.1"
 ureq = { version = "3.4", default-features = false, features = ["rustls-no-provider", "_ring", "gzip", "platform-verifier"] }
 vt100 = "0.16"
 web-time = "1.1"
