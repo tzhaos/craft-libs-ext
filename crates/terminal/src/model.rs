@@ -1,6 +1,11 @@
 //! Core headless terminal data types: grid dimensions, colors, styled cells, cursor, and snapshots.
 
+use std::path::PathBuf;
+
 use serde::{Deserialize, Serialize};
+
+use crate::input::MouseProtocolMode;
+use crate::osc::ShellPromptPhase;
 
 /// Logical terminal grid dimensions in character cells.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -146,11 +151,17 @@ pub struct ScreenSnapshot {
     pub rows: Vec<RowSnapshot>,
     pub cursor: CursorSnapshot,
     pub title: String,
+    pub cwd: Option<PathBuf>,
+    pub prompt_phase: ShellPromptPhase,
+    pub last_exit_code: Option<i32>,
     pub scrollback_len: usize,
     pub scroll_offset: usize,
     pub alternate_screen: bool,
     pub bracketed_paste: bool,
     pub application_cursor: bool,
+    pub mouse_mode: MouseProtocolMode,
+    pub mouse_sgr: bool,
+    pub focus_reporting: bool,
     pub generation: u64,
     pub state: TerminalState,
 }

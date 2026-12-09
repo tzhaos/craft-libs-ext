@@ -1,8 +1,11 @@
-//! Pure painting layer for the monospace terminal grid, selection, search highlights, cursor, and scrollbar.
+//! Pure painting layer for the monospace terminal grid, selection, search highlights,
+//! clickable link underlines, native IME composition overlay, cursor, and scrollbar.
 
-use craft_icons::{LucideIcon, paint_lucide};
-use craft_terminal::{CellSnapshot, CursorShape, ScreenSnapshot, SearchMatch, TerminalColor, TextSelection};
-use egui::{Align2, Color32, CornerRadius, FontFamily, FontId, Painter, Pos2, Rect, Sense, Stroke, StrokeKind, TextEdit, Ui, UiBuilder, Vec2};
+use craft_icons::{FluentUiIcon, paint_fluent_ui};
+use craft_terminal::{CellSnapshot, CursorShape, DetectedLink, ScreenSnapshot, SearchMatch, TerminalColor, TerminalSession, TextSelection};
+use egui::{
+    Align2, Color32, CornerRadius, CursorIcon, FontFamily, FontId, Painter, Pos2, Rect, Sense, Stroke, StrokeKind, TextEdit, Ui, UiBuilder, Vec2,
+};
 
 use crate::palette::TerminalTheme;
 use crate::state::TerminalViewState;
@@ -34,11 +37,21 @@ pub struct GridPaintCtx<'a> {
     pub snapshot: &'a ScreenSnapshot,
     pub theme: &'a TerminalTheme,
     pub selection: Option<TextSelection>,
+    pub hovered_link: Option<(u16, &'a DetectedLink)>,
+    pub ime_preedit: Option<&'a str>,
     pub focused: bool,
     pub cursor_shape: CursorShape,
 }
 
-/// Paints background spans, selection, search highlights, foreground glyphs, and cursor.
+/// Computes the exact screen-space rectangle of the terminal cursor cell (used for Windows IME positioning).
+#[must_use]
+pub fn cursor_screen_rect(origin: Pos2, metrics: CellMetrics, snapshot: &ScreenSnapshot) -> Rect {
+    let x = origin.x + f32::from(snapshot.cursor.col) * metrics.width;
+    let y = origin.y + f32::from(snapshot.cursor.row) * metrics.height;
+    Rect::from_min_size(Pos2::new(x, y), Vec2::new(metrics.width, metrics.height))
+}
+
+/// Paints background spans, selection, search highlights, foreground glyphs, link underline, IME & cursor.
 pub fn paint_terminal_grid(ctx: &GridPaintCtx<'_>, matches: &[SearchMatch], active_match: usize) {
     let font = FontId::new(ctx.metrics.font_size, FontFamily::Monospace);
     paint_row_backgrounds(ctx);
@@ -47,7 +60,37 @@ pub fn paint_terminal_grid(ctx: &GridPaintCtx<'_>, matches: &[SearchMatch], acti
     }
     paint_search_matches(ctx, matches, active_match);
     paint_row_glyphs(ctx, &font);
+    if let Some((row, link)) = ctx.hovered_link {
+        paint_hovered_link_underline(ctx, row, link);
+    }
     paint_cursor(ctx);
+    if let Some(preedit) = ctx.ime_preedit
+        && !preedit.is_empty()
+    {
+        paint_ime_preedit(ctx, preedit);
+    }
+}
+
+fn paint_hovered_link_underline(ctx: &GridPaintCtx<'_>, row: u16, link: &DetectedLink) {
+    let y = ctx.origin.y + f32::from(row) * ctx.metrics.height + ctx.metrics.height - 1.5;
+    let x0 = ctx.origin.x + f32::from(link.start_col) * ctx.metrics.width;
+    let x1 = ctx.origin.x + f32::from(link.end_col.saturating_add(1)) * ctx.metrics.width;
+    ctx.painter.line_segment([Pos2::new(x0, y), Pos2::new(x1, y)], Stroke::new(1.2, ctx.theme.accent));
+}
+
+fn paint_ime_preedit(ctx: &GridPaintCtx<'_>, preedit: &str) {
+    let cursor_r = cursor_screen_rect(ctx.origin, ctx.metrics, ctx.snapshot);
+    let font = FontId::proportional(ctx.metrics.font_size);
+    let galley = ctx.painter.layout_no_wrap(preedit.to_owned(), font, ctx.theme.foreground);
+    let pad_x = 4.0;
+    let pill =
+        Rect::from_min_size(Pos2::new(cursor_r.min.x, cursor_r.min.y - 1.0), Vec2::new(galley.size().x + pad_x * 2.0, ctx.metrics.height + 2.0));
+    ctx.painter.rect_filled(pill, CornerRadius::same(3), ctx.theme.accent_soft);
+    ctx.painter.galley(Pos2::new(pill.min.x + pad_x, pill.center().y - galley.size().y * 0.5), galley, ctx.theme.foreground);
+    ctx.painter.line_segment(
+        [Pos2::new(pill.min.x + 2.0, pill.max.y - 1.0), Pos2::new(pill.max.x - 2.0, pill.max.y - 1.0)],
+        Stroke::new(1.5, ctx.theme.accent),
+    );
 }
 
 fn paint_row_backgrounds(ctx: &GridPaintCtx<'_>) {
@@ -140,7 +183,6 @@ fn paint_row_glyphs(ctx: &GridPaintCtx<'_>, font: &FontId) {
                 col += 2;
                 continue;
             }
-            // Batch consecutive single-width ASCII/Latin cells sharing identical foreground & underline.
             let run_start = col;
             let underline = cell.style.underline;
             let bold = cell.style.bold;
@@ -184,12 +226,12 @@ fn paint_cursor(ctx: &GridPaintCtx<'_>) {
     if !ctx.snapshot.cursor.visible {
         return;
     }
-    let x = ctx.origin.x + f32::from(ctx.snapshot.cursor.col) * ctx.metrics.width;
-    let y = ctx.origin.y + f32::from(ctx.snapshot.cursor.row) * ctx.metrics.height;
-    let cell_rect = Rect::from_min_size(Pos2::new(x, y), Vec2::new(ctx.metrics.width, ctx.metrics.height));
+    let cell_rect = cursor_screen_rect(ctx.origin, ctx.metrics, ctx.snapshot);
+    let x = cell_rect.min.x;
+    let y = cell_rect.min.y;
 
     if !ctx.focused {
-        ctx.painter.rect_stroke(cell_rect, CornerRadius::same(1), Stroke::new(1.0, ctx.theme.cursor), StrokeKind::Inside);
+        ctx.painter.rect_stroke(cell_rect, CornerRadius::same(1), Stroke::new(1.0, ctx.theme.muted_text), StrokeKind::Inside);
         return;
     }
     match ctx.cursor_shape {
@@ -235,84 +277,105 @@ pub fn paint_scrollbar(painter: &Painter, viewport: Rect, snapshot: &ScreenSnaps
     painter.rect_filled(thumb, CornerRadius::same(3), theme.scrollbar_thumb);
 }
 
-/// Paints a floating Antigravity-styled "回到底部" pill when the user has scrolled into history.
+/// Paints a floating Fluent 2 "回到底部" pill when the user has scrolled into history.
 pub fn show_scroll_bottom_pill(ui: &mut Ui, viewport: Rect, theme: &TerminalTheme) -> bool {
-    let pill_w = 104.0;
+    let pill_w = 100.0;
     let pill_h = 26.0;
     let pill_rect = Rect::from_min_size(Pos2::new(viewport.right() - pill_w - 16.0, viewport.bottom() - pill_h - 12.0), Vec2::new(pill_w, pill_h));
-    let resp = ui.allocate_rect(pill_rect, Sense::click());
+    let resp = ui.allocate_rect(pill_rect, Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
     let fill = if resp.hovered() { theme.accent } else { theme.overlay_bg };
-    let ink = if resp.hovered() { Color32::WHITE } else { theme.foreground };
+    let ink = if resp.hovered() { theme.cursor_text } else { theme.foreground };
     let painter = ui.painter();
     painter.rect_filled(pill_rect, CornerRadius::same(13), fill);
     painter.rect_stroke(pill_rect, CornerRadius::same(13), Stroke::new(1.0, theme.overlay_border), StrokeKind::Inside);
     let icon_rect = Rect::from_min_size(Pos2::new(pill_rect.left() + 10.0, pill_rect.center().y - 6.0), Vec2::splat(12.0));
-    paint_lucide(painter, icon_rect, LucideIcon::ArrowDown, ink);
-    painter.text(Pos2::new(pill_rect.left() + 28.0, pill_rect.center().y), Align2::LEFT_CENTER, "回到底部", FontId::proportional(11.5), ink);
+    paint_fluent_ui(painter, icon_rect, FluentUiIcon::ChevronDown, ink);
+    painter.text(Pos2::new(pill_rect.left() + 27.0, pill_rect.center().y), Align2::LEFT_CENTER, "回到底部", FontId::proportional(11.5), ink);
     resp.clicked()
 }
 
-/// Renders the Antigravity-styled inline search overlay in the top-right corner of the terminal.
-pub fn show_search_overlay(ui: &mut Ui, viewport: Rect, state: &mut TerminalViewState, theme: &TerminalTheme) {
-    let card_w = 324.0_f32.min(viewport.width() - 24.0).max(200.0);
+/// Renders the Fluent 2 inline search overlay in the top-right corner of the terminal (`TC-V1-01`).
+pub fn show_search_overlay(ui: &mut Ui, viewport: Rect, session: &TerminalSession, state: &mut TerminalViewState, theme: &TerminalTheme) {
+    let card_w = 340.0_f32.min(viewport.width() - 24.0).max(220.0);
     let card_h = 34.0;
     let card_rect = Rect::from_min_size(Pos2::new(viewport.right() - card_w - 14.0, viewport.top() + 10.0), Vec2::new(card_w, card_h));
     let painter = ui.painter();
-    painter.rect_filled(card_rect, CornerRadius::same(8), theme.overlay_bg);
-    painter.rect_stroke(card_rect, CornerRadius::same(8), Stroke::new(1.0, theme.overlay_border), StrokeKind::Inside);
+    painter.rect_filled(card_rect, CornerRadius::same(6), theme.overlay_bg);
+    painter.rect_stroke(card_rect, CornerRadius::same(6), Stroke::new(1.0, theme.overlay_border), StrokeKind::Inside);
 
     let inner = card_rect.shrink2(Vec2::new(8.0, 4.0));
     ui.scope_builder(UiBuilder::new().max_rect(inner), |ui| {
         ui.horizontal_centered(|ui| {
-            ui.spacing_mut().item_spacing.x = 6.0;
+            ui.spacing_mut().item_spacing.x = 5.0;
             let icon_rect = ui.allocate_exact_size(Vec2::splat(14.0), Sense::hover()).0;
-            paint_lucide(ui.painter(), icon_rect, LucideIcon::Search, theme.muted_text);
+            paint_fluent_ui(ui.painter(), icon_rect, FluentUiIcon::Search, theme.muted_text);
 
-            let input_w = (card_w - 156.0).max(80.0);
+            let input_w = (card_w - 186.0).max(80.0);
             let resp = ui.add_sized(
                 Vec2::new(input_w, 24.0),
-                TextEdit::singleline(&mut state.search_query).frame(egui::Frame::NONE).hint_text("查找终端输出...").font(FontId::proportional(12.0)),
+                TextEdit::singleline(&mut state.search_query).frame(egui::Frame::NONE).hint_text("查找").font(FontId::proportional(12.5)),
             );
             if state.search_focus_pending {
                 resp.request_focus();
                 state.search_focus_pending = false;
             }
             if resp.changed() {
-                state.refresh_search();
+                state.refresh_search(session);
             }
             if resp.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                 if ui.input(|i| i.modifiers.shift) {
-                    state.prev_match();
+                    state.prev_match(session);
                 } else {
-                    state.next_match();
+                    state.next_match(session);
                 }
             }
             if resp.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
                 state.close_search();
             }
 
-            let count_text =
-                if state.search_matches.is_empty() { "0/0".to_owned() } else { format!("{}/{}", state.active_match + 1, state.search_matches.len()) };
+            // Case-sensitive toggle "Aa"
+            let (aa_r, aa_resp) = ui.allocate_exact_size(Vec2::new(22.0, 20.0), Sense::click());
+            let aa_resp = aa_resp.on_hover_cursor(CursorIcon::PointingHand);
+            if state.search_case_sensitive {
+                ui.painter().rect_filled(aa_r, CornerRadius::same(4), theme.accent_soft);
+            } else if aa_resp.hovered() {
+                ui.painter().rect_filled(aa_r, CornerRadius::same(4), theme.scrollbar_track);
+            }
+            ui.painter().text(
+                aa_r.center(),
+                Align2::CENTER_CENTER,
+                "Aa",
+                FontId::proportional(11.0),
+                if state.search_case_sensitive { theme.accent } else { theme.muted_text },
+            );
+            if aa_resp.on_hover_text("区分大小写").clicked() {
+                state.search_case_sensitive = !state.search_case_sensitive;
+                state.refresh_search(session);
+            }
+
+            let total = state.scrollback_matches.len();
+            let count_text = if total == 0 { "0/0".to_owned() } else { format!("{}/{}", state.active_match + 1, total) };
             ui.label(egui::RichText::new(count_text).size(11.0).color(theme.muted_text));
 
-            if icon_btn(ui, LucideIcon::ChevronUp, theme) {
-                state.prev_match();
+            if icon_btn(ui, FluentUiIcon::ArrowUp, theme) {
+                state.prev_match(session);
             }
-            if icon_btn(ui, LucideIcon::ChevronDown, theme) {
-                state.next_match();
+            if icon_btn(ui, FluentUiIcon::ChevronDown, theme) {
+                state.next_match(session);
             }
-            if icon_btn(ui, LucideIcon::X, theme) {
+            if icon_btn(ui, FluentUiIcon::Dismiss, theme) {
                 state.close_search();
             }
         });
     });
 }
 
-fn icon_btn(ui: &mut Ui, icon: LucideIcon, theme: &TerminalTheme) -> bool {
+fn icon_btn(ui: &mut Ui, icon: FluentUiIcon, theme: &TerminalTheme) -> bool {
     let (rect, resp) = ui.allocate_exact_size(Vec2::splat(20.0), Sense::click());
+    let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
     if resp.hovered() {
         ui.painter().rect_filled(rect, CornerRadius::same(4), theme.scrollbar_track);
     }
-    paint_lucide(ui.painter(), rect.shrink(3.5), icon, theme.muted_text);
+    paint_fluent_ui(ui.painter(), rect.shrink(3.5), icon, theme.muted_text);
     resp.clicked()
 }

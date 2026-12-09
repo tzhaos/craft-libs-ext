@@ -1454,6 +1454,7 @@ dependencies = [
  "craft-shell-ui",
  "craft-terminal",
  "egui",
+ "serde",
 ]
 
 [[package]]

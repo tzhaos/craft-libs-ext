@@ -148,45 +148,66 @@ pub struct SearchMatch {
     pub end_col: u16,
 }
 
-/// Finds all case-insensitive occurrences of `query` in the visible viewport rows.
+/// Match located anywhere across scrollback history + visible viewport.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ScrollbackSearchMatch {
+    /// Scroll offset (`0` = live bottom screen; `> 0` = lines scrolled up into history).
+    pub scroll_offset: usize,
+    pub row: u16,
+    pub start_col: u16,
+    pub end_col: u16,
+}
+
+/// Finds all occurrences of `query` in a single [`RowSnapshot`].
 #[must_use]
-pub fn find_viewport_matches(snapshot: &ScreenSnapshot, query: &str) -> Vec<SearchMatch> {
+pub fn find_row_matches(row: &RowSnapshot, row_idx: u16, query: &str, case_sensitive: bool) -> Vec<SearchMatch> {
     let trimmed = query.trim();
     if trimmed.is_empty() {
         return Vec::new();
     }
-    let needle = trimmed.to_lowercase();
-    let needle_chars = needle.chars().count();
-    let mut matches = Vec::new();
-
-    for (row_idx, row) in snapshot.rows.iter().enumerate() {
-        let mut cell_chars: Vec<(u16, char)> = Vec::with_capacity(row.cells.len());
-        for (col_idx, cell) in row.cells.iter().enumerate() {
-            if cell.is_wide_continuation {
-                continue;
-            }
-            let ch = cell.text.chars().next().unwrap_or(' ');
-            for lc in ch.to_lowercase() {
-                cell_chars.push((u16::try_from(col_idx).unwrap_or(0), lc));
-            }
-        }
-        if cell_chars.len() < needle_chars {
+    let needle_vec: Vec<char> = if case_sensitive { trimmed.chars().collect() } else { trimmed.to_lowercase().chars().collect() };
+    let needle_chars = needle_vec.len();
+    let mut cell_chars: Vec<(u16, char)> = Vec::with_capacity(row.cells.len());
+    for (col_idx, cell) in row.cells.iter().enumerate() {
+        if cell.is_wide_continuation {
             continue;
         }
-        let needle_vec: Vec<char> = needle.chars().collect();
-        let mut i = 0;
-        while i + needle_chars <= cell_chars.len() {
-            let matched = (0..needle_chars).all(|k| cell_chars[i + k].1 == needle_vec[k]);
-            if matched {
-                let start_col = cell_chars[i].0;
-                let end_col = cell_chars[i + needle_chars - 1].0;
-                if let Ok(row_u16) = u16::try_from(row_idx) {
-                    matches.push(SearchMatch { row: row_u16, start_col, end_col });
-                }
-                i += needle_chars;
-            } else {
-                i += 1;
+        let ch = cell.text.chars().next().unwrap_or(' ');
+        let col_u16 = u16::try_from(col_idx).unwrap_or(0);
+        if case_sensitive {
+            cell_chars.push((col_u16, ch));
+        } else {
+            for lc in ch.to_lowercase() {
+                cell_chars.push((col_u16, lc));
             }
+        }
+    }
+    if cell_chars.len() < needle_chars {
+        return Vec::new();
+    }
+    let mut matches = Vec::new();
+    let mut i = 0;
+    while i + needle_chars <= cell_chars.len() {
+        let matched = (0..needle_chars).all(|k| cell_chars[i + k].1 == needle_vec[k]);
+        if matched {
+            let start_col = cell_chars[i].0;
+            let end_col = cell_chars[i + needle_chars - 1].0;
+            matches.push(SearchMatch { row: row_idx, start_col, end_col });
+            i += needle_chars;
+        } else {
+            i += 1;
+        }
+    }
+    matches
+}
+
+/// Finds all case-insensitive occurrences of `query` in the visible viewport rows.
+#[must_use]
+pub fn find_viewport_matches(snapshot: &ScreenSnapshot, query: &str) -> Vec<SearchMatch> {
+    let mut matches = Vec::new();
+    for (row_idx, row) in snapshot.rows.iter().enumerate() {
+        if let Ok(row_u16) = u16::try_from(row_idx) {
+            matches.extend(find_row_matches(row, row_u16, query, false));
         }
     }
     matches

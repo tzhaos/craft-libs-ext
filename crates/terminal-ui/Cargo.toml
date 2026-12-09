@@ -15,3 +15,4 @@ craft-icons = { workspace = true }
 craft-shell-ui = { workspace = true }
 craft-terminal = { workspace = true }
 egui = { workspace = true }
+serde = { workspace = true }

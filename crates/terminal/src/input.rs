@@ -82,6 +82,91 @@ pub fn encode_key(key: TerminalKey, mods: KeyModifiers, app_cursor: bool) -> Vec
     }
 }
 
+/// Mouse protocol mode negotiated by the running terminal application.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum MouseProtocolMode {
+    #[default]
+    None,
+    Press,
+    PressRelease,
+    ButtonMotion,
+    AnyMotion,
+}
+
+impl MouseProtocolMode {
+    #[must_use]
+    pub const fn is_active(self) -> bool {
+        !matches!(self, Self::None)
+    }
+}
+
+/// Mouse button for VT/SGR terminal mouse reporting.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TerminalMouseButton {
+    Left,
+    Middle,
+    Right,
+    WheelUp,
+    WheelDown,
+}
+
+/// Mouse action kind for VT/SGR terminal mouse reporting.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TerminalMouseEventKind {
+    Press,
+    Release,
+    Drag,
+}
+
+/// Encodes a 0-based `(row, col)` mouse event into SGR 1006 or legacy X10 byte sequence.
+#[must_use]
+pub fn encode_mouse_event(
+    button: TerminalMouseButton,
+    kind: TerminalMouseEventKind,
+    row: u16,
+    col: u16,
+    mods: KeyModifiers,
+    sgr_1006: bool,
+) -> Vec<u8> {
+    let mut cb: u8 = match button {
+        TerminalMouseButton::Left => 0,
+        TerminalMouseButton::Middle => 1,
+        TerminalMouseButton::Right => 2,
+        TerminalMouseButton::WheelUp => 64,
+        TerminalMouseButton::WheelDown => 65,
+    };
+    if kind == TerminalMouseEventKind::Drag {
+        cb |= 32;
+    }
+    if mods.shift {
+        cb |= 4;
+    }
+    if mods.alt {
+        cb |= 8;
+    }
+    if mods.ctrl {
+        cb |= 16;
+    }
+    let cx = col.saturating_add(1);
+    let cy = row.saturating_add(1);
+    if sgr_1006 {
+        let suffix = if kind == TerminalMouseEventKind::Release { 'm' } else { 'M' };
+        return format!("\x1b[<{cb};{cx};{cy}{suffix}").into_bytes();
+    }
+    if kind == TerminalMouseEventKind::Release {
+        cb = (cb & !0b11) | 3;
+    }
+    let x_byte = u8::try_from(cx.min(223)).unwrap_or(223).saturating_add(32);
+    let y_byte = u8::try_from(cy.min(223)).unwrap_or(223).saturating_add(32);
+    vec![0x1b, b'[', b'M', cb.saturating_add(32), x_byte, y_byte]
+}
+
+/// Encodes DECSET 1004 focus-in / focus-out report bytes.
+#[must_use]
+pub fn encode_focus_event(focused: bool) -> Vec<u8> {
+    if focused { b"\x1b[I".to_vec() } else { b"\x1b[O".to_vec() }
+}
+
 /// Encodes clipboard text for pasting, wrapping in bracketed paste markers when enabled.
 #[must_use]
 pub fn encode_paste(text: &str, bracketed_paste: bool) -> Vec<u8> {
@@ -97,10 +182,10 @@ pub fn encode_paste(text: &str, bracketed_paste: bool) -> Vec<u8> {
 }
 
 fn encode_char(ch: char, mods: KeyModifiers) -> Vec<u8> {
-    if mods.ctrl {
-        if let Some(ctrl_byte) = ctrl_char_byte(ch) {
-            return if mods.alt { vec![0x1b, ctrl_byte] } else { vec![ctrl_byte] };
-        }
+    if mods.ctrl
+        && let Some(ctrl_byte) = ctrl_char_byte(ch)
+    {
+        return if mods.alt { vec![0x1b, ctrl_byte] } else { vec![ctrl_byte] };
     }
     let mut buf = [0u8; 4];
     let encoded = ch.encode_utf8(&mut buf);
@@ -204,5 +289,23 @@ mod tests {
     fn encodes_bracketed_paste_normalizing_crlf() {
         assert_eq!(encode_paste("a\r\nb", true), b"\x1b[200~a\rb\x1b[201~");
         assert_eq!(encode_paste("a\nb", false), b"a\rb");
+    }
+
+    #[test]
+    fn encodes_sgr_mouse_and_focus_events() {
+        assert_eq!(
+            encode_mouse_event(TerminalMouseButton::Left, TerminalMouseEventKind::Press, 4, 9, KeyModifiers::default(), true,),
+            b"\x1b[<0;10;5M"
+        );
+        assert_eq!(
+            encode_mouse_event(TerminalMouseButton::Left, TerminalMouseEventKind::Release, 4, 9, KeyModifiers::default(), true,),
+            b"\x1b[<0;10;5m"
+        );
+        assert_eq!(
+            encode_mouse_event(TerminalMouseButton::WheelUp, TerminalMouseEventKind::Press, 0, 0, KeyModifiers::default(), true,),
+            b"\x1b[<64;1;1M"
+        );
+        assert_eq!(encode_focus_event(true), b"\x1b[I");
+        assert_eq!(encode_focus_event(false), b"\x1b[O");
     }
 }
