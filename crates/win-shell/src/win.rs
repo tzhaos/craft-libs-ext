@@ -9,13 +9,15 @@ use std::path::{Path, PathBuf};
 use std::ptr::{null, null_mut};
 
 use windows_sys::Win32::Foundation::{
-    CloseHandle, ERROR_FILE_NOT_FOUND, ERROR_NO_MORE_ITEMS, ERROR_SUCCESS, FILETIME, HANDLE, HWND, LocalFree, S_FALSE, S_OK, SYSTEMTIME,
+    CloseHandle, ERROR_FILE_NOT_FOUND, ERROR_NO_MORE_ITEMS, ERROR_SUCCESS, FILETIME, GetLastError, HANDLE, HWND, INVALID_HANDLE_VALUE, LocalFree, S_FALSE, S_OK, SYSTEMTIME,
     WAIT_ABANDONED, WAIT_OBJECT_0, WIN32_ERROR,
 };
 use windows_sys::Win32::Security::Authorization::ConvertSidToStringSidW;
 use windows_sys::Win32::Security::{GetTokenInformation, TOKEN_QUERY, TOKEN_USER, TokenUser};
 use windows_sys::Win32::Storage::FileSystem::{
-    DELETE, FileTimeToLocalFileTime, GetDiskFreeSpaceExW, GetDriveTypeW, GetLogicalDrives, GetVolumeInformationW,
+    BY_HANDLE_FILE_INFORMATION, CreateFileW, DELETE, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+    FileTimeToLocalFileTime, GetCompressedFileSizeW, GetDiskFreeSpaceExW, GetDriveTypeW, GetFileInformationByHandle, GetLogicalDrives,
+    GetVolumeInformationW, INVALID_FILE_SIZE, OPEN_EXISTING,
 };
 use windows_sys::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize,
@@ -35,7 +37,7 @@ use windows_sys::Win32::UI::Shell::{
 use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 use windows_sys::core::{GUID, HRESULT, PCWSTR, PWSTR};
 
-use super::{KnownFolderKind, NativeDriveInfo, NativeDriveKind};
+use super::{KnownFolderKind, NativeDriveInfo, NativeDriveKind, NativeFileDiskInfo};
 
 const DRIVE_REMOVABLE: u32 = 2;
 const DRIVE_FIXED: u32 = 3;
@@ -649,4 +651,88 @@ unsafe fn read_wide_z_path(ptr: PWSTR) -> Option<PathBuf> {
     }
     let slice = unsafe { std::slice::from_raw_parts(ptr, len) };
     Some(PathBuf::from(OsString::from_wide(slice)))
+}
+
+/// Queries physical allocated size on disk and NTFS hardlink identity with zero data access.
+pub(super) fn file_disk_info(path: &Path) -> Option<NativeFileDiskInfo> {
+    let wide = to_wide_path(path);
+    let mut high = 0_u32;
+    // SAFETY: `wide` is NUL-terminated UTF-16 and `high` is a valid stack pointer.
+    let low = unsafe { GetCompressedFileSizeW(wide.as_ptr(), &mut high) };
+    let allocated_bytes = if low == INVALID_FILE_SIZE {
+        // SAFETY: `GetLastError` is always safe to call after a Win32 API call.
+        if unsafe { GetLastError() } == 0 {
+            ((u64::from(high)) << 32) | u64::from(low)
+        } else {
+            std::fs::symlink_metadata(path).ok()?.len()
+        }
+    } else {
+        ((u64::from(high)) << 32) | u64::from(low)
+    };
+
+    // Open with desired_access = 0 (metadata-only query; never triggers cloud hydration).
+    // SAFETY: `wide` is NUL-terminated UTF-16; handle is closed deterministically by `HandleGuard`.
+    let raw = unsafe {
+        CreateFileW(
+            wide.as_ptr(),
+            0,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            null(),
+            OPEN_EXISTING,
+            FILE_FLAG_OPEN_REPARSE_POINT,
+            null_mut(),
+        )
+    };
+    if raw.is_null() || raw == INVALID_HANDLE_VALUE {
+        return Some(NativeFileDiskInfo { allocated_bytes, volume_serial: 0, file_index: 0, link_count: 1 });
+    }
+    let guard = HandleGuard(raw);
+    let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { zeroed() };
+    // SAFETY: `guard.0` is a valid open handle and `info` is a properly aligned stack struct.
+    let ok = unsafe { GetFileInformationByHandle(guard.0, &mut info) };
+    if ok == 0 {
+        return Some(NativeFileDiskInfo { allocated_bytes, volume_serial: 0, file_index: 0, link_count: 1 });
+    }
+    let file_index = ((u64::from(info.nFileIndexHigh)) << 32) | u64::from(info.nFileIndexLow);
+    Some(NativeFileDiskInfo {
+        allocated_bytes,
+        volume_serial: info.dwVolumeSerialNumber,
+        file_index,
+        link_count: info.nNumberOfLinks.max(1),
+    })
+}
+
+/// Queries the volume filesystem name (e.g. `"NTFS"`) for `root`.
+pub(super) fn volume_filesystem(root: &Path) -> Option<String> {
+    let _guard = ThreadErrorModeGuard::suppress_critical_errors();
+    let mut s = root.to_string_lossy().into_owned();
+    if !s.ends_with('\\') {
+        s.push('\\');
+    }
+    let wide = to_wide_z(&s);
+    let mut fs_buf = [0_u16; 64];
+    // SAFETY: `wide` is NUL-terminated and `fs_buf` has capacity 64 UTF-16 code units.
+    let ok = unsafe {
+        GetVolumeInformationW(
+            wide.as_ptr(),
+            null_mut(),
+            0,
+            null_mut(),
+            null_mut(),
+            null_mut(),
+            fs_buf.as_mut_ptr(),
+            fs_buf.len() as u32,
+        )
+    };
+    if ok == 0 {
+        return None;
+    }
+    let len = fs_buf.iter().position(|&c| c == 0).unwrap_or(fs_buf.len());
+    if len == 0 { None } else { Some(String::from_utf16_lossy(&fs_buf[..len])) }
+}
+
+fn to_wide_path(path: &Path) -> Vec<u16> {
+    let mut v: Vec<u16> = path.as_os_str().encode_wide().collect();
+    v.push(0);
+    v
 }

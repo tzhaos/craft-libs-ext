@@ -339,6 +339,49 @@ pub fn native_pick_folder(title: &str) -> Option<PathBuf> {
     }
 }
 
+/// Physical disk footprint & NTFS hardlink identity for one file (never triggers cloud hydration).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct NativeFileDiskInfo {
+    /// Actual allocated bytes on disk (`GetCompressedFileSizeW`), accurately reflecting NTFS
+    /// compression, sparse files (e.g. WSL2 `ext4.vhdx`), and zero-byte cloud placeholders.
+    pub allocated_bytes: u64,
+    /// NTFS/ReFS volume serial number.
+    pub volume_serial: u32,
+    /// 64-bit unique file identifier on that volume (`nFileIndexHigh << 32 | nFileIndexLow`).
+    pub file_index: u64,
+    /// Number of hard links pointing to this file inode (`> 1` indicates shared hard links).
+    pub link_count: u32,
+}
+
+/// Queries physical allocated size on disk and NTFS hardlink identity without opening file data
+/// streams (safe for OneDrive/iCloud placeholder files — never triggers cloud download).
+#[must_use]
+pub fn native_file_disk_info(path: &Path) -> Option<NativeFileDiskInfo> {
+    #[cfg(windows)]
+    {
+        win::file_disk_info(path)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = path;
+        None
+    }
+}
+
+/// Queries the filesystem name (e.g. `"NTFS"`, `"FAT32"`, `"exFAT"`, `"ReFS"`) for `root`.
+#[must_use]
+pub fn native_volume_filesystem(root: &Path) -> Option<String> {
+    #[cfg(windows)]
+    {
+        win::volume_filesystem(root)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = root;
+        None
+    }
+}
+
 /// Formats the Explorer context-menu command argument safely so drive roots (`C:\`) do not
 /// escape the closing quote (`"C:\."`).
 #[must_use]
@@ -369,5 +412,30 @@ mod tests {
         assert!(sid.as_deref().is_some_and(|s| s.starts_with("S-1-")));
         let local = native_local_time_from_unix(1_700_000_000);
         assert!(local.is_some_and(|(y, m, d, _, _)| y == 2023 && (1..=12).contains(&m) && (1..=31).contains(&d)));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn volume_filesystem_and_file_disk_info_detect_hardlinks() -> Result<(), Box<dyn std::error::Error>> {
+        let fs_name = super::native_volume_filesystem(std::path::Path::new("C:\\"));
+        assert!(fs_name.as_deref().is_some_and(|s| !s.is_empty()));
+
+        let dir = std::env::temp_dir().join(format!("craft_win_shell_hl_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir)?;
+        let a = dir.join("a.bin");
+        let b = dir.join("b.bin");
+        std::fs::write(&a, vec![0xAB_u8; 8192])?;
+        std::fs::hard_link(&a, &b)?;
+
+        let info_a = super::native_file_disk_info(&a).ok_or("info_a missing")?;
+        let info_b = super::native_file_disk_info(&b).ok_or("info_b missing")?;
+        assert_eq!(info_a.volume_serial, info_b.volume_serial);
+        assert_eq!(info_a.file_index, info_b.file_index);
+        assert_eq!(info_a.link_count, 2);
+        assert!(info_a.allocated_bytes >= 4096);
+
+        let _ = std::fs::remove_dir_all(&dir);
+        Ok(())
     }
 }
