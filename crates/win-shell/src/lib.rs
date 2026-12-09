@@ -11,7 +11,21 @@
 use std::path::{Path, PathBuf};
 
 #[cfg(windows)]
+mod shell_menu;
+#[cfg(windows)]
 mod win;
+
+/// Physical/logical volume classification reported by Win32 `GetDriveTypeW`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum NativeDriveKind {
+    #[default]
+    Fixed,
+    Removable,
+    Remote,
+    CdRom,
+    RamDisk,
+    Unknown,
+}
 
 /// Native drive metadata and capacity returned directly from Win32 volume APIs.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -20,10 +34,70 @@ pub struct NativeDriveInfo {
     pub letter: String,
     /// Volume label (e.g. `"系统"`, `"工作"`), or empty if unnamed.
     pub label: String,
+    /// Volume drive classification (`Fixed`, `Removable`, `Remote`, `CdRom`, `RamDisk`).
+    pub kind: NativeDriveKind,
     /// Total capacity in bytes.
     pub total_bytes: u64,
     /// Available free space for the calling user in bytes.
     pub free_bytes: u64,
+}
+
+/// Per-module Windows Explorer (`HKCU\Software\Classes`) context menu configuration.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ShellContextMenuConfig {
+    pub open_in_filecraft: bool,
+    pub pin_to_group: bool,
+    pub archive_menu: bool,
+    pub open_terminal: bool,
+    pub lang_zh: bool,
+}
+
+/// Live registration status for a single FileCraft Windows Explorer context menu module.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum ShellMenuEntryState {
+    #[default]
+    Unregistered,
+    Registered,
+    StalePath(String),
+}
+
+impl ShellMenuEntryState {
+    #[must_use]
+    pub const fn is_present(&self) -> bool {
+        !matches!(self, Self::Unregistered)
+    }
+
+    #[must_use]
+    pub const fn is_stale(&self) -> bool {
+        matches!(self, Self::StalePath(_))
+    }
+}
+
+/// Aggregate registration status across all 4 FileCraft Windows Explorer context menu modules.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ShellContextMenuStatus {
+    pub open_in_filecraft: ShellMenuEntryState,
+    pub pin_to_group: ShellMenuEntryState,
+    pub archive_menu: ShellMenuEntryState,
+    pub open_terminal: ShellMenuEntryState,
+}
+
+impl ShellContextMenuStatus {
+    #[must_use]
+    pub const fn registered_count(&self) -> usize {
+        self.open_in_filecraft.is_present() as usize
+            + self.pin_to_group.is_present() as usize
+            + self.archive_menu.is_present() as usize
+            + self.open_terminal.is_present() as usize
+    }
+
+    #[must_use]
+    pub const fn any_stale(&self) -> bool {
+        self.open_in_filecraft.is_stale()
+            || self.pin_to_group.is_stale()
+            || self.archive_menu.is_stale()
+            || self.open_terminal.is_stale()
+    }
 }
 
 /// Standard Windows Known Folders resolvable via `SHGetKnownFolderPath` (respecting user redirection).
@@ -92,7 +166,76 @@ pub fn native_shell_execute(verb: &str, file: &str, params: Option<&str>, dir: O
     }
 }
 
-/// Rebuilds FileCraft's two per-user Windows Explorer cascading context menus under a
+/// Opens the authentic Windows Properties sheet for a drive, folder, or file via `ShellExecuteExW` (`properties`).
+pub fn native_open_properties(path: &Path) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        win::open_properties(path)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = path;
+        Ok(())
+    }
+}
+
+/// Requests OS safe ejection of a removable/optical drive via `ShellExecuteExW` (`eject`).
+pub fn native_eject_drive(root: &Path) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        win::eject_drive(root)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = root;
+        Ok(())
+    }
+}
+
+/// Synchronizes all 4 configurable per-user Windows Explorer (`HKCU\Software\Classes`) context menu modules.
+pub fn sync_windows_shell_context_menus(
+    exe: &Path,
+    cfg: &ShellContextMenuConfig,
+    groups: &[(String, String)],
+) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        shell_menu::sync_all_shell_context_menus(exe, cfg, groups)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (exe, cfg, groups);
+        Ok(())
+    }
+}
+
+/// Probes live `HKCU\Software\Classes` registration & executable-path alignment for all 4 modules.
+#[must_use]
+pub fn probe_windows_shell_context_menus(exe: &Path) -> ShellContextMenuStatus {
+    #[cfg(windows)]
+    {
+        shell_menu::probe_all_shell_context_menus(exe)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = exe;
+        ShellContextMenuStatus::default()
+    }
+}
+
+/// Removes every FileCraft Windows Explorer context menu registry subtree cleanly (zero residue).
+pub fn clear_all_windows_shell_context_menus() -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        shell_menu::clear_all_shell_context_menus()
+    }
+    #[cfg(not(windows))]
+    {
+        Ok(())
+    }
+}
+
+/// Rebuilds FileCraft's per-user Windows Explorer cascading Quick Access groups menu under a
 /// cross-process named mutex, using drive-root-safe `"{arg}\\."` quoting and respecting
 /// Explorer's 16-item `SubCommands` cap (up to 15 custom groups + `"新建分组并添加..."`).
 pub fn sync_windows_context_menu_groups(exe: &Path, groups: &[(String, String)]) -> Result<(), String> {

@@ -29,20 +29,19 @@ use windows_sys::Win32::System::Threading::{CreateMutexW, GetCurrentProcess, Ope
 use windows_sys::Win32::System::Time::FileTimeToSystemTime;
 use windows_sys::Win32::UI::Shell::{
     FO_DELETE, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT, FOLDERID_Desktop, FOLDERID_Documents, FOLDERID_Downloads,
-    FOLDERID_Music, FOLDERID_Pictures, FOLDERID_Videos, SHERB_NOCONFIRMATION, SHERB_NOPROGRESSUI, SHERB_NOSOUND, SHEmptyRecycleBinW, SHFILEOPSTRUCTW,
-    SHFileOperationW, SHGetKnownFolderPath, ShellExecuteW,
+    FOLDERID_Music, FOLDERID_Pictures, FOLDERID_Videos, SEE_MASK_INVOKEIDLIST, SHERB_NOCONFIRMATION, SHERB_NOPROGRESSUI, SHERB_NOSOUND,
+    SHELLEXECUTEINFOW, SHEmptyRecycleBinW, SHFILEOPSTRUCTW, SHFileOperationW, SHGetKnownFolderPath, ShellExecuteExW, ShellExecuteW,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 use windows_sys::core::{GUID, HRESULT, PCWSTR, PWSTR};
 
-use super::{KnownFolderKind, NativeDriveInfo, format_shell_menu_path_arg};
+use super::{KnownFolderKind, NativeDriveInfo, NativeDriveKind};
 
 const DRIVE_REMOVABLE: u32 = 2;
 const DRIVE_FIXED: u32 = 3;
 const DRIVE_REMOTE: u32 = 4;
 const DRIVE_CDROM: u32 = 5;
 const DRIVE_RAMDISK: u32 = 6;
-const MAX_EXPLORER_SUBMENU_GROUPS: usize = 15;
 const UNIX_TO_WIN_EPOCH_SECS: i64 = 11_644_473_600;
 
 struct ComStaGuard {
@@ -114,7 +113,7 @@ impl Drop for MutexLockGuard {
     }
 }
 
-fn to_wide_z(s: &str) -> Vec<u16> {
+pub(super) fn to_wide_z(s: &str) -> Vec<u16> {
     s.encode_utf16().chain([0]).collect()
 }
 
@@ -181,7 +180,15 @@ pub(super) fn drives_with_capacity() -> Vec<NativeDriveInfo> {
             continue;
         }
 
-        out.push(NativeDriveInfo { letter: format!("{ch}:"), label, total_bytes: total, free_bytes: free_avail });
+        let kind = match dtype {
+            DRIVE_FIXED => NativeDriveKind::Fixed,
+            DRIVE_REMOVABLE => NativeDriveKind::Removable,
+            DRIVE_REMOTE => NativeDriveKind::Remote,
+            DRIVE_CDROM => NativeDriveKind::CdRom,
+            DRIVE_RAMDISK => NativeDriveKind::RamDisk,
+            _ => NativeDriveKind::Unknown,
+        };
+        out.push(NativeDriveInfo { letter: format!("{ch}:"), label, kind, total_bytes: total, free_bytes: free_avail });
     }
     out
 }
@@ -289,6 +296,38 @@ pub(super) fn shell_execute(verb: &str, file: &str, params: Option<&str>, dir: O
     if code > 32 { Ok(()) } else { Err(format!("ShellExecuteW 失败 (code {code})")) }
 }
 
+fn shell_execute_verb_on_path(verb: &str, path: &Path) -> Result<(), String> {
+    let _com = ComStaGuard::enter();
+    let w_verb = to_wide_z(verb);
+    let mut wide_path = normalize_wide_shell_path(path);
+    if wide_path.is_empty() {
+        return Err("路径为空".to_owned());
+    }
+    wide_path.push(0);
+    // SAFETY: Plain Win32 C struct initialized to zero before setting fields.
+    let mut info: SHELLEXECUTEINFOW = unsafe { zeroed() };
+    info.cbSize = std::mem::size_of::<SHELLEXECUTEINFOW>() as u32;
+    info.fMask = SEE_MASK_INVOKEIDLIST;
+    info.lpVerb = w_verb.as_ptr();
+    info.lpFile = wide_path.as_ptr();
+    info.nShow = SW_SHOWNORMAL;
+    // SAFETY: `info` pointers remain valid for the duration of `ShellExecuteExW`.
+    let ok = unsafe { ShellExecuteExW(&mut info) };
+    if ok != 0 {
+        Ok(())
+    } else {
+        Err(format!("ShellExecuteExW({verb}) failed"))
+    }
+}
+
+pub(super) fn open_properties(path: &Path) -> Result<(), String> {
+    shell_execute_verb_on_path("properties", path)
+}
+
+pub(super) fn eject_drive(root: &Path) -> Result<(), String> {
+    shell_execute_verb_on_path("eject", root)
+}
+
 pub(super) fn current_user_sid() -> Option<String> {
     let mut token: HANDLE = null_mut();
     // SAFETY: Opens the current process access token with read-only `TOKEN_QUERY`.
@@ -383,7 +422,7 @@ pub(super) fn known_folder_path(kind: KnownFolderKind) -> Option<PathBuf> {
     if path.as_os_str().is_empty() { None } else { Some(path) }
 }
 
-struct RegKeyGuard(HKEY);
+pub(super) struct RegKeyGuard(HKEY);
 
 impl Drop for RegKeyGuard {
     fn drop(&mut self) {
@@ -392,12 +431,16 @@ impl Drop for RegKeyGuard {
     }
 }
 
-fn reg_check(code: WIN32_ERROR) -> Result<(), String> {
+pub(super) fn reg_check(code: WIN32_ERROR) -> Result<(), String> {
     if code == ERROR_SUCCESS { Ok(()) } else { Err(std::io::Error::from_raw_os_error(code as i32).to_string()) }
 }
 
 impl RegKeyGuard {
-    fn open(parent: HKEY, key: &str) -> Result<Self, String> {
+    pub(super) fn handle(&self) -> HKEY {
+        self.0
+    }
+
+    pub(super) fn open(parent: HKEY, key: &str) -> Result<Self, String> {
         let key = to_wide_z(key);
         let mut handle = null_mut();
         // SAFETY: Key is NUL-terminated, optional pointers are null and handle is writable.
@@ -405,19 +448,19 @@ impl RegKeyGuard {
         Ok(Self(handle))
     }
 
-    fn text(&self, name: &str, value: &str) -> Result<(), String> {
+    pub(super) fn text(&self, name: &str, value: &str) -> Result<(), String> {
         let value = to_wide_z(value);
         self.set(name, REG_SZ, value.as_ptr().cast(), value.len() * 2)
     }
 
-    fn set(&self, name: &str, kind: u32, value: *const u8, len: usize) -> Result<(), String> {
+    pub(super) fn set(&self, name: &str, kind: u32, value: *const u8, len: usize) -> Result<(), String> {
         let name = to_wide_z(name);
         let len = u32::try_from(len).map_err(|e| e.to_string())?;
         // SAFETY: Callers provide a readable value buffer of at least len bytes.
         reg_check(unsafe { RegSetValueExW(self.0, name.as_ptr(), 0, kind, value, len) })
     }
 
-    fn clear_children(&self) -> Result<(), String> {
+    pub(super) fn clear_children(&self) -> Result<(), String> {
         let shell = to_wide_z("shell");
         // SAFETY: The guard owns the handle and shell is NUL-terminated.
         let code = unsafe { RegDeleteTreeW(self.0, shell.as_ptr()) };
@@ -425,7 +468,7 @@ impl RegKeyGuard {
     }
 }
 
-fn write_verb(shell: &RegKeyGuard, key: &str, name: &str, icon: &str, command: &str) -> Result<RegKeyGuard, String> {
+pub(super) fn write_verb(shell: &RegKeyGuard, key: &str, name: &str, icon: &str, command: &str) -> Result<RegKeyGuard, String> {
     let verb = RegKeyGuard::open(shell.0, key)?;
     verb.text("MUIVerb", name)?;
     verb.text("Icon", icon)?;
@@ -434,37 +477,17 @@ fn write_verb(shell: &RegKeyGuard, key: &str, name: &str, icon: &str, command: &
 }
 
 pub(super) fn sync_context_menu_groups(exe: &Path, groups: &[(String, String)]) -> Result<(), String> {
-    let exe = exe.to_str().ok_or("Executable path cannot be represented as UTF-8")?;
-    if exe.contains(['"', '\0'])
-        || groups.iter().any(|(id, _)| id.is_empty() || !id.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-'))
-    {
-        return Err("Invalid FileCraft executable or group identifier".to_owned());
+    let exe_str = exe.to_str().ok_or("Executable path cannot be represented as UTF-8")?;
+    if exe_str.contains(['"', '\0']) {
+        return Err("Invalid FileCraft executable path".to_owned());
     }
+    let icon = format!("\"{exe_str}\",0");
     with_named_mutex("FileCraft.ContextMenuSync", || {
-        let icon = format!("\"{exe}\",0");
-        for (key, arg_placeholder) in [
-            (r"Software\Classes\Directory\shell\FileCraftAddToGroup", "%1"),
-            (r"Software\Classes\Directory\Background\shell\FileCraftAddToGroup", "%V"),
-        ] {
-            let arg = format_shell_menu_path_arg(arg_placeholder);
-            let parent = RegKeyGuard::open(HKEY_CURRENT_USER, key)?;
-            parent.text("MUIVerb", "添加到 FileCraft 分组")?;
-            parent.text("Icon", &icon)?;
-            parent.text("SubCommands", "")?;
-            parent.clear_children()?;
-            let shell = RegKeyGuard::open(parent.0, "shell")?;
-            for (idx, (id, name)) in groups.iter().take(MAX_EXPLORER_SUBMENU_GROUPS).enumerate() {
-                write_verb(&shell, &format!("{idx:02}_{id}"), name, &icon, &format!("\"{exe}\" --pin-to-group \"{id}\" {arg}"))?;
-            }
-            let new_group = write_verb(&shell, "99_new_group", "新建分组并添加...", &icon, &format!("\"{exe}\" --pin-to-new-group {arg}"))?;
-            let separator = 0x20_u32.to_le_bytes();
-            new_group.set("CommandFlags", REG_DWORD, separator.as_ptr(), separator.len())?;
-        }
-        Ok(())
+        super::shell_menu::sync_pin_module(exe_str, &icon, true, true, groups)
     })
 }
 
-fn open_readonly(parent: HKEY, key: &str) -> Option<RegKeyGuard> {
+pub(super) fn open_readonly(parent: HKEY, key: &str) -> Option<RegKeyGuard> {
     let wide_key = to_wide_z(key);
     let mut handle = null_mut();
     // SAFETY: `wide_key` is NUL-terminated and `handle` receives the opened registry key.
@@ -482,7 +505,7 @@ fn read_reg_dword(key: &RegKeyGuard, value_name: &str) -> Option<u32> {
     if code == ERROR_SUCCESS && reg_type == REG_DWORD && byte_len == 4 { Some(val) } else { None }
 }
 
-fn read_reg_sz(key: &RegKeyGuard, value_name: &str) -> Option<String> {
+pub(super) fn read_reg_sz(key: &RegKeyGuard, value_name: &str) -> Option<String> {
     let name = to_wide_z(value_name);
     let mut reg_type = 0_u32;
     let mut byte_len = 0_u32;
