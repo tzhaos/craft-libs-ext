@@ -193,6 +193,15 @@ pub enum FluentUiIcon {
     HardDrive,
     TextSortAscending,
     Settings,
+    ArrowDown,
+    ArrowDownload,
+    ArrowSync,
+    ArrowUpload,
+    BranchFork,
+    DocumentEdit,
+    FolderLink,
+    History,
+    Notebook,
 }
 
 impl FluentUiIcon {
@@ -264,6 +273,15 @@ impl FluentUiIcon {
         Self::HardDrive,
         Self::TextSortAscending,
         Self::Settings,
+        Self::ArrowDown,
+        Self::ArrowDownload,
+        Self::ArrowSync,
+        Self::ArrowUpload,
+        Self::BranchFork,
+        Self::DocumentEdit,
+        Self::FolderLink,
+        Self::History,
+        Self::Notebook,
     ];
 
     #[must_use]
@@ -334,6 +352,15 @@ impl FluentUiIcon {
             Self::HardDrive => include_str!("../assets/fluent/ui/hard_drive_20_regular.svg"),
             Self::TextSortAscending => include_str!("../assets/fluent/ui/text_sort_ascending_20_regular.svg"),
             Self::Settings => include_str!("../assets/fluent/ui/settings_20_regular.svg"),
+            Self::ArrowDown => include_str!("../assets/fluent/ui/arrow_down_20_regular.svg"),
+            Self::ArrowDownload => include_str!("../assets/fluent/ui/arrow_download_20_regular.svg"),
+            Self::ArrowSync => include_str!("../assets/fluent/ui/arrow_sync_20_regular.svg"),
+            Self::ArrowUpload => include_str!("../assets/fluent/ui/arrow_upload_20_regular.svg"),
+            Self::BranchFork => include_str!("../assets/fluent/ui/branch_fork_20_regular.svg"),
+            Self::DocumentEdit => include_str!("../assets/fluent/ui/document_edit_20_regular.svg"),
+            Self::FolderLink => include_str!("../assets/fluent/ui/folder_link_20_regular.svg"),
+            Self::History => include_str!("../assets/fluent/ui/history_20_regular.svg"),
+            Self::Notebook => include_str!("../assets/fluent/ui/notebook_20_regular.svg"),
         }
     }
 }
