@@ -76,16 +76,16 @@ impl TerminalTheme {
         }
     }
 
-    /// Antigravity Studio Light terminal palette (`#FFFFFF` canvas, high-contrast ink).
+    /// Fluent 2 Studio Light terminal palette (`#FAFBFD` recessed paper canvas, crisp ink).
     #[must_use]
     pub fn antigravity_light() -> Self {
         Self {
             is_dark: false,
-            background: Color32::from_rgb(0xFF, 0xFF, 0xFF),
-            foreground: Color32::from_rgb(0x18, 0x1A, 0x1F),
-            cursor: Color32::from_rgb(0x25, 0x63, 0xEB),
+            background: Color32::from_rgb(0xFA, 0xFB, 0xFD),
+            foreground: Color32::from_rgb(0x1F, 0x23, 0x28),
+            cursor: Color32::from_rgb(0x00, 0x5F, 0xB8),
             cursor_text: Color32::WHITE,
-            selection_bg: Color32::from_rgba_unmultiplied(0x25, 0x63, 0xEB, 0x36),
+            selection_bg: Color32::from_rgba_unmultiplied(0x00, 0x5F, 0xB8, 0x30),
             match_bg: Color32::from_rgba_unmultiplied(0xF5, 0x9E, 0x0B, 0x45),
             active_match_bg: Color32::from_rgba_unmultiplied(0x25, 0x63, 0xEB, 0x60),
             scrollbar_track: Color32::from_rgba_unmultiplied(0x00, 0x00, 0x00, 0x0A),
@@ -116,16 +116,16 @@ impl TerminalTheme {
         }
     }
 
-    /// Antigravity Obsidian Dark terminal palette (`#16171B` canvas, vibrant accessible ANSI).
+    /// Fluent 2 Obsidian Dark terminal palette (`#141518` recessed canvas, vibrant accessible ANSI).
     #[must_use]
     pub fn antigravity_dark() -> Self {
         Self {
             is_dark: true,
-            background: Color32::from_rgb(0x16, 0x17, 0x1B),
+            background: Color32::from_rgb(0x14, 0x15, 0x18),
             foreground: Color32::from_rgb(0xE8, 0xEA, 0xF0),
-            cursor: Color32::from_rgb(0x60, 0xA5, 0xFA),
+            cursor: Color32::from_rgb(0x60, 0xCD, 0xFF),
             cursor_text: Color32::from_rgb(0x11, 0x12, 0x15),
-            selection_bg: Color32::from_rgba_unmultiplied(0x60, 0xA5, 0xFA, 0x44),
+            selection_bg: Color32::from_rgba_unmultiplied(0x60, 0xCD, 0xFF, 0x3C),
             match_bg: Color32::from_rgba_unmultiplied(0xFB, 0xBF, 0x24, 0x45),
             active_match_bg: Color32::from_rgba_unmultiplied(0x60, 0xA5, 0xFA, 0x78),
             scrollbar_track: Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0xFF, 0x0C),
