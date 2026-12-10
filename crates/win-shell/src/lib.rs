@@ -8,15 +8,20 @@
 
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 
+#[cfg(windows)]
+mod default_explorer;
 #[cfg(windows)]
 mod ntfs_scan;
 #[cfg(windows)]
 mod process_install;
 #[cfg(windows)]
 mod shell_menu;
+#[cfg(windows)]
+mod tray_daemon;
 #[cfg(windows)]
 mod uninstall;
 #[cfg(windows)]
@@ -846,6 +851,281 @@ pub fn native_shell_execute_wait(
     }
 }
 
+/// Aggregate registration status for L1 per-user (`HKCU`) Default File Manager handlers.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DefaultExplorerStatus {
+    pub folder_handler: ShellMenuEntryState,
+    pub drive_handler: ShellMenuEntryState,
+    pub win_e_handler: ShellMenuEntryState,
+}
+
+impl DefaultExplorerStatus {
+    #[must_use]
+    pub const fn is_active(&self) -> bool {
+        self.folder_handler.is_present()
+            || self.drive_handler.is_present()
+            || self.win_e_handler.is_present()
+    }
+
+    #[must_use]
+    pub const fn is_complete(&self) -> bool {
+        matches!(self.folder_handler, ShellMenuEntryState::Registered)
+            && matches!(self.drive_handler, ShellMenuEntryState::Registered)
+            && matches!(self.win_e_handler, ShellMenuEntryState::Registered)
+    }
+
+    #[must_use]
+    pub const fn any_stale(&self) -> bool {
+        self.folder_handler.is_stale()
+            || self.drive_handler.is_stale()
+            || self.win_e_handler.is_stale()
+    }
+}
+
+/// Structured target parsed from Windows Explorer compatible CLI arguments.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ExplorerCliTarget {
+    /// Open parent directory and reveal/select this file (`explorer.exe /select,"..."`).
+    RevealFile(PathBuf),
+    /// Open directory directly (`/e,"..."` or `/root,"..."`).
+    OpenDirectory(PathBuf),
+    /// Virtual shell namespace (`::{CLSID}`, `shell:...`) that must pass through to `explorer.exe`.
+    VirtualShell(String),
+}
+
+/// Runtime configuration for the pure-Win32 `--tray-daemon` background loop.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TrayDaemonConfig {
+    pub clipboard_enabled: bool,
+    pub clipboard_paused: bool,
+    pub intercept_show_in_folder: bool,
+    pub autostart_enabled: bool,
+    pub lang_zh: bool,
+}
+
+impl Default for TrayDaemonConfig {
+    fn default() -> Self {
+        Self {
+            clipboard_enabled: true,
+            clipboard_paused: false,
+            intercept_show_in_folder: false,
+            autostart_enabled: false,
+            lang_zh: true,
+        }
+    }
+}
+
+/// Live health metrics reported for the running `--tray-daemon` process.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TrayDaemonStatus {
+    pub running: bool,
+    pub pid: u32,
+    pub working_set_bytes: u64,
+}
+
+/// Events emitted by the pure-Win32 `--tray-daemon` message loop to the host binary.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TrayDaemonEvent {
+    OpenMainWindow,
+    OpenIntegrationSettings,
+    ClipboardChanged,
+    QuickPasteHotkey { target_hwnd: usize },
+    ToggleClipboardPause { paused: bool },
+    ToggleInterceptShowInFolder { enabled: bool },
+    ToggleAutostart { enabled: bool },
+    ReloadConfig,
+    InterceptedExplorer {
+        folder: PathBuf,
+        selected_file: Option<PathBuf>,
+    },
+}
+
+/// Probes current per-user (`HKCU`) Default File Manager (L1) registration health.
+#[must_use]
+pub fn probe_default_file_manager(exe: &Path) -> DefaultExplorerStatus {
+    #[cfg(windows)]
+    {
+        default_explorer::probe_default_file_manager(exe)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = exe;
+        DefaultExplorerStatus::default()
+    }
+}
+
+/// Registers or unregisters FileCraft as the per-user (`HKCU`) L1 Default File Manager.
+pub fn sync_default_file_manager(exe: &Path, enabled: bool) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        default_explorer::sync_default_file_manager(exe, enabled)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (exe, enabled);
+        Ok(())
+    }
+}
+
+/// Probes whether `FileCraftTray` login autostart is registered under `HKCU\...\Run`.
+#[must_use]
+pub fn probe_tray_autostart(exe: &Path) -> ShellMenuEntryState {
+    #[cfg(windows)]
+    {
+        default_explorer::probe_tray_autostart(exe)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = exe;
+        ShellMenuEntryState::Unregistered
+    }
+}
+
+/// Registers or removes silent `--tray-daemon` login autostart under `HKCU\...\Run`.
+pub fn set_tray_autostart(exe: &Path, enabled: bool) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        default_explorer::set_tray_autostart(exe, enabled)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (exe, enabled);
+        Ok(())
+    }
+}
+
+/// Opens `target` directly in native Windows Explorer (`%SystemRoot%\explorer.exe`),
+/// issuing an anti-loop bypass token to any running FileCraft tray daemon first.
+pub fn open_in_native_explorer(target: &str, select: bool) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        default_explorer::open_in_native_explorer(target, select)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (target, select);
+        Ok(())
+    }
+}
+
+/// Returns `true` when `raw` is a Windows virtual shell namespace (`::{CLSID}`, `shell:`, etc.).
+#[must_use]
+pub fn is_virtual_shell_path(raw: &str) -> bool {
+    #[cfg(windows)]
+    {
+        default_explorer::is_virtual_shell_path(raw)
+    }
+    #[cfg(not(windows))]
+    {
+        let lower = raw.trim().trim_matches('"').to_ascii_lowercase();
+        lower.starts_with("::{") || lower.starts_with("shell:") || lower.starts_with("ms-settings:")
+    }
+}
+
+/// Parses Windows Explorer style CLI arguments (`/select,"<file>"`, `--select "<file>"`, etc.).
+#[must_use]
+pub fn parse_explorer_cli_args(args: &[OsString]) -> Option<ExplorerCliTarget> {
+    #[cfg(windows)]
+    {
+        default_explorer::parse_explorer_cli_args(args)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = args;
+        None
+    }
+}
+
+/// Returns `true` when the lightweight FileCraft `--tray-daemon` is currently running.
+#[must_use]
+pub fn is_tray_daemon_running() -> bool {
+    #[cfg(windows)]
+    {
+        tray_daemon::is_tray_daemon_running()
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
+/// Queries live status (running flag, PID, resident working set bytes) of `--tray-daemon`.
+#[must_use]
+pub fn query_tray_daemon_status() -> TrayDaemonStatus {
+    #[cfg(windows)]
+    {
+        tray_daemon::query_tray_daemon_status()
+    }
+    #[cfg(not(windows))]
+    {
+        TrayDaemonStatus::default()
+    }
+}
+
+/// Requests the running `--tray-daemon` to shut down cleanly.
+pub fn signal_tray_daemon_shutdown() -> bool {
+    #[cfg(windows)]
+    {
+        tray_daemon::signal_tray_daemon_shutdown()
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
+/// Notifies the running `--tray-daemon` to reload configuration from disk.
+pub fn signal_tray_daemon_reload() -> bool {
+    #[cfg(windows)]
+    {
+        tray_daemon::signal_tray_daemon_reload()
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
+/// Grants a short anti-loop bypass window so explicit native Explorer launches are never intercepted.
+pub fn signal_tray_daemon_bypass_explorer_once() -> bool {
+    #[cfg(windows)]
+    {
+        tray_daemon::signal_tray_daemon_bypass_explorer_once()
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
+/// Toggles clipboard monitoring pause state inside the running `--tray-daemon`.
+pub fn signal_tray_daemon_toggle_clipboard_pause() -> bool {
+    #[cfg(windows)]
+    {
+        tray_daemon::signal_tray_daemon_toggle_clipboard_pause()
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
+/// Runs the blocking pure-Win32 `--tray-daemon` message loop on the current thread.
+pub fn run_tray_daemon(
+    config: TrayDaemonConfig,
+    handler: impl FnMut(TrayDaemonEvent) -> Option<TrayDaemonConfig> + 'static,
+) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        tray_daemon::run_tray_daemon(config, handler)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (config, handler);
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{format_shell_menu_path_arg, native_current_user_sid, native_local_time_from_unix, with_cross_process_lock};
@@ -941,5 +1221,55 @@ mod tests {
                 "Must not return variable SegUIVar.ttf for ab_glyph rendering"
             );
         }
+    }
+
+    #[test]
+    fn explorer_cli_parser_handles_select_root_and_virtual_paths() {
+        let os = |items: &[&str]| items.iter().map(std::ffi::OsString::from).collect::<Vec<_>>();
+        assert!(super::is_virtual_shell_path("::{20D04FE0-3AEA-1069-A2D8-08002B30309D}"));
+        assert!(super::is_virtual_shell_path("shell:RecycleBinFolder"));
+        assert!(super::is_virtual_shell_path("ms-settings:defaultapps"));
+        assert!(!super::is_virtual_shell_path(r"F:\Workspace\Crafts\FileCraft"));
+
+        assert_eq!(
+            super::parse_explorer_cli_args(&os(&[r#"/select,"F:\Docs\report.pdf""#])),
+            Some(super::ExplorerCliTarget::RevealFile(std::path::PathBuf::from(
+                r"F:\Docs\report.pdf"
+            )))
+        );
+        assert_eq!(
+            super::parse_explorer_cli_args(&os(&["--select", r"C:\Temp\demo.txt"])),
+            Some(super::ExplorerCliTarget::RevealFile(std::path::PathBuf::from(
+                r"C:\Temp\demo.txt"
+            )))
+        );
+        assert_eq!(
+            super::parse_explorer_cli_args(&os(&[r#"/e,"D:\Projects""#])),
+            Some(super::ExplorerCliTarget::OpenDirectory(std::path::PathBuf::from(
+                r"D:\Projects"
+            )))
+        );
+        assert_eq!(
+            super::parse_explorer_cli_args(&os(&["::{26EE0668-A00A-44D7-9371-BEB064C98683}"])),
+            Some(super::ExplorerCliTarget::VirtualShell(
+                "::{26EE0668-A00A-44D7-9371-BEB064C98683}".to_owned()
+            ))
+        );
+    }
+
+    #[test]
+    fn default_explorer_status_helpers_report_health() {
+        let mut st = super::DefaultExplorerStatus::default();
+        assert!(!st.is_active());
+        assert!(!st.is_complete());
+        st.folder_handler = super::ShellMenuEntryState::Registered;
+        st.drive_handler = super::ShellMenuEntryState::Registered;
+        st.win_e_handler = super::ShellMenuEntryState::Registered;
+        assert!(st.is_active());
+        assert!(st.is_complete());
+        assert!(!st.any_stale());
+        st.drive_handler = super::ShellMenuEntryState::StalePath("old.exe".to_owned());
+        assert!(st.any_stale());
+        assert!(!st.is_complete());
     }
 }

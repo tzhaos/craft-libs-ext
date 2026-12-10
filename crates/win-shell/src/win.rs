@@ -46,12 +46,12 @@ const DRIVE_CDROM: u32 = 5;
 const DRIVE_RAMDISK: u32 = 6;
 const UNIX_TO_WIN_EPOCH_SECS: i64 = 11_644_473_600;
 
-struct ComStaGuard {
+pub(super) struct ComStaGuard {
     should_uninit: bool,
 }
 
 impl ComStaGuard {
-    fn enter() -> Self {
+    pub(super) fn enter() -> Self {
         // SAFETY: Initializes COM STA on the current thread (no-op if already STA or MTA).
         let hr = unsafe { CoInitializeEx(null(), COINIT_APARTMENTTHREADED as u32) };
         Self { should_uninit: hr == S_OK || hr == S_FALSE }
@@ -570,12 +570,12 @@ const IID_I_FILE_OPEN_DIALOG: GUID = GUID::from_u128(0xd57c7288_d4ad_4768_be02_9
 const FOS_PICKFOLDERS: u32 = 0x0000_0020;
 const FOS_FORCEFILESYSTEM: u32 = 0x0000_0040;
 const FOS_PATHMUSTEXIST: u32 = 0x0000_0800;
-const SIGDN_FILESYSPATH: i32 = 0x8005_8000_u32 as i32;
+pub(super) const SIGDN_FILESYSPATH: i32 = 0x8005_8000_u32 as i32;
 
-struct ComObj(*mut c_void);
+pub(super) struct ComObj(pub(super) *mut c_void);
 
 impl ComObj {
-    unsafe fn vtable_entry(&self, index: usize) -> *const c_void {
+    pub(super) unsafe fn vtable_entry(&self, index: usize) -> *const c_void {
         // SAFETY: Every COM interface pointer begins with a pointer to its vtable array.
         let vtable = unsafe { *(self.0 as *const *const *const c_void) };
         unsafe { *vtable.add(index) }
@@ -640,7 +640,7 @@ pub(super) fn pick_folder(title: &str) -> Option<PathBuf> {
     }
 }
 
-unsafe fn read_wide_z_path(ptr: PWSTR) -> Option<PathBuf> {
+pub(super) unsafe fn read_wide_z_path(ptr: PWSTR) -> Option<PathBuf> {
     let mut len = 0_usize;
     // SAFETY: `ptr` is a NUL-terminated UTF-16 string allocated by COM `IShellItem::GetDisplayName`.
     while len < 32_768 && unsafe { *ptr.add(len) } != 0 {
