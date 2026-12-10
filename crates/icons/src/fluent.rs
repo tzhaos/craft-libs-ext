@@ -388,6 +388,8 @@ pub enum FluentDuotoneIcon {
     Paste,
     /// Neutral rounded frame + accent `A` and I-beam caret (`重命名`).
     Rename,
+    /// Neutral trash body + accent/danger lid and inner bars (`删除`).
+    Delete,
     /// Neutral left up-arrow + accent right down-arrow (`排序`).
     Sort,
     /// Neutral console frame + accent `>_` prompt (`终端`).
@@ -399,7 +401,7 @@ pub enum FluentDuotoneIcon {
 impl FluentDuotoneIcon {
     #[cfg(test)]
     pub const ALL: &'static [Self] =
-        &[Self::NewCircle, Self::Cut, Self::Copy, Self::Paste, Self::Rename, Self::Sort, Self::Terminal, Self::DetailsPane];
+        &[Self::NewCircle, Self::Cut, Self::Copy, Self::Paste, Self::Rename, Self::Delete, Self::Sort, Self::Terminal, Self::DetailsPane];
 
     #[must_use]
     const fn layer_svgs(self) -> (&'static str, &'static str) {
@@ -423,6 +425,10 @@ impl FluentDuotoneIcon {
             Self::Rename => (
                 r##"<svg width="20" height="20" viewBox="0 0 20 20" xmlns="http://www.w3.org/2000/svg"><path d="M10.8 5.2H4.8A1.8 1.8 0 0 0 3 7v6a1.8 1.8 0 0 0 1.8 1.8h6M15.4 5.2h.4A1.8 1.8 0 0 1 17.6 7v6a1.8 1.8 0 0 1-1.8 1.8h-.4" fill="none" stroke="#FFFFFF" stroke-width="1.35" stroke-linecap="round"/></svg>"##,
                 r##"<svg width="20" height="20" viewBox="0 0 20 20" xmlns="http://www.w3.org/2000/svg"><path d="M6.1 12.6L8.0 7.4L9.9 12.6M6.7 11.1h2.6" fill="none" stroke="#FFFFFF" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/><path d="M13.2 3.2v13.6M11.6 3.2h3.2M11.6 16.8h3.2" fill="none" stroke="#FFFFFF" stroke-width="1.4" stroke-linecap="round"/></svg>"##,
+            ),
+            Self::Delete => (
+                r##"<svg width="20" height="20" viewBox="0 0 20 20" xmlns="http://www.w3.org/2000/svg"><path d="M5.4 6.2h9.2l-.75 9.3a1.65 1.65 0 0 1-1.65 1.5H7.8a1.65 1.65 0 0 1-1.65-1.5L5.4 6.2z" fill="none" stroke="#FFFFFF" stroke-width="1.35" stroke-linejoin="round"/></svg>"##,
+                r##"<svg width="20" height="20" viewBox="0 0 20 20" xmlns="http://www.w3.org/2000/svg"><path d="M3.6 5.6h12.8M7.8 5.6V4.1a1.0 1.0 0 0 1 1.0-1.0h2.4a1.0 1.0 0 0 1 1.0 1.0v1.5M8.3 9.2v4.6M11.7 9.2v4.6" fill="none" stroke="#FFFFFF" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>"##,
             ),
             Self::Sort => (
                 r##"<svg width="20" height="20" viewBox="0 0 20 20" xmlns="http://www.w3.org/2000/svg"><path d="M6.6 15.8V4.4M3.6 7.4L6.6 4.2L9.6 7.4" fill="none" stroke="#FFFFFF" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>"##,

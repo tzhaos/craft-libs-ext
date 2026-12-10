@@ -16,16 +16,18 @@ use windows_sys::Win32::System::Diagnostics::ToolHelp::{
 };
 use windows_sys::Win32::System::Recovery::RegisterApplicationRestart;
 use windows_sys::Win32::System::Registry::{
-    HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, REG_SZ, RegCloseKey, RegEnumKeyExW, RegOpenKeyExW, RegQueryValueExW,
+    HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, REG_SZ, RegCloseKey, RegEnumKeyExW,
+    RegEnumValueW, RegOpenKeyExW, RegQueryValueExW,
 };
 use windows_sys::Win32::System::Threading::{
     OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, QueryFullProcessImageNameW, WaitForSingleObject,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsWindowVisible, PostMessageW, WM_CLOSE,
+    EnumWindows, GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsWindowVisible,
+    NONCLIENTMETRICSW, PostMessageW, SPI_GETNONCLIENTMETRICS, SystemParametersInfoW, WM_CLOSE,
 };
 
-use crate::{InstalledMsiEntry, RunningProcessInfo};
+use crate::{InstalledMsiEntry, RunningProcessInfo, SystemUiFontInfo};
 
 struct HandleGuard(HANDLE);
 
@@ -383,6 +385,156 @@ pub fn enumerate_installed_msi_entries(display_name_exact: &str) -> Vec<Installe
     scan_uninstall_hive(HKEY_LOCAL_MACHINE, UNINSTALL_KEY, display_name_exact, true, &mut out);
     scan_uninstall_hive(HKEY_LOCAL_MACHINE, WOW64_UNINSTALL_KEY, display_name_exact, true, &mut out);
     out
+}
+
+/// Queries Windows' live configured UI font (`SPI_GETNONCLIENTMETRICS::lfMessageFont`), applies
+/// any `FontSubstitutes` mapping, and resolves the actual `.ttf`/`.ttc`/`.otf` path & TTC face
+/// index from `HKCU` and `HKLM` Windows Font registries.
+pub fn native_system_ui_font() -> Option<SystemUiFontInfo> {
+    let mut ncm: NONCLIENTMETRICSW = unsafe { std::mem::zeroed() };
+    ncm.cbSize = std::mem::size_of::<NONCLIENTMETRICSW>() as u32;
+    // SAFETY: `ncm.cbSize` is initialized to the exact struct size.
+    let ok = unsafe { SystemParametersInfoW(SPI_GETNONCLIENTMETRICS, ncm.cbSize, (&mut ncm as *mut NONCLIENTMETRICSW).cast(), 0) };
+    if ok == 0 {
+        return None;
+    }
+    let raw_face = wide_slice_to_string(&ncm.lfMessageFont.lfFaceName).trim().to_owned();
+    if raw_face.is_empty() {
+        return None;
+    }
+    let face_name = resolve_font_substitute(&raw_face).unwrap_or(raw_face);
+    let (path, ttc_index) = resolve_font_file_in_registry(&face_name)?;
+    Some(SystemUiFontInfo { face_name, path, ttc_index })
+}
+
+fn resolve_font_substitute(face: &str) -> Option<String> {
+    const SUB_KEY: &str = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\FontSubstitutes";
+    let key_w = to_wide_z(SUB_KEY);
+    let mut hkey: HKEY = std::ptr::null_mut();
+    // SAFETY: Read-only registry open.
+    if unsafe { RegOpenKeyExW(HKEY_LOCAL_MACHINE, key_w.as_ptr(), 0, KEY_READ, &mut hkey) } != ERROR_SUCCESS || hkey.is_null() {
+        return None;
+    }
+    let _guard = RegKeyGuard(hkey);
+    let mapped = query_reg_string(hkey, face)?;
+    let trimmed = mapped.trim();
+    if trimmed.is_empty() { None } else { Some(trimmed.to_owned()) }
+}
+
+fn strip_font_type_suffix(reg_name: &str) -> &str {
+    let mut s = reg_name.trim();
+    for suffix in ["(TrueType)", "(OpenType)", "(All res)"] {
+        if let Some(stripped) = s.strip_suffix(suffix) {
+            s = stripped.trim();
+        }
+    }
+    s
+}
+
+fn match_registry_font_name(reg_name: &str, target_face: &str) -> Option<u32> {
+    let clean = strip_font_type_suffix(reg_name);
+    let target = target_face.trim();
+    if target.is_empty() {
+        return None;
+    }
+    // Check `&`-delimited TrueType Collection entries (e.g. `Microsoft YaHei & Microsoft YaHei UI`).
+    for (idx, part) in clean.split('&').enumerate() {
+        let p = part.trim();
+        if p.eq_ignore_ascii_case(target) {
+            return Some(idx as u32);
+        }
+        // Handle Chinese Windows user-installed font labels like `苹方_中等 常规` or `Foo Regular`.
+        for style_tail in [" 常规", " Regular", " Normal"] {
+            if let Some(base) = p.strip_suffix(style_tail)
+                && base.trim().eq_ignore_ascii_case(target)
+            {
+                return Some(idx as u32);
+            }
+        }
+    }
+    None
+}
+
+fn resolve_font_path(raw_val: &str) -> Option<PathBuf> {
+    let trimmed = raw_val.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let candidate = PathBuf::from(trimmed);
+    let full = if candidate.is_absolute() {
+        candidate
+    } else {
+        let win_dir = std::env::var_os("SystemRoot").map_or_else(|| PathBuf::from(r"C:\Windows"), PathBuf::from);
+        win_dir.join("Fonts").join(candidate)
+    };
+    // Avoid variable `SegUIVar.ttf` whose un-instanced outlines render overly thin in `ab_glyph`.
+    if full
+        .file_name()
+        .is_some_and(|n| n.to_string_lossy().eq_ignore_ascii_case("seguivar.ttf"))
+    {
+        let static_segoe = full.with_file_name("segoeui.ttf");
+        if static_segoe.is_file() {
+            return Some(static_segoe);
+        }
+    }
+    full.is_file().then_some(full)
+}
+
+fn scan_fonts_hive(root: HKEY, target_face: &str) -> Option<(PathBuf, u32)> {
+    const FONTS_KEY: &str = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Fonts";
+    let key_w = to_wide_z(FONTS_KEY);
+    let mut hkey: HKEY = std::ptr::null_mut();
+    // SAFETY: Read-only registry open.
+    if unsafe { RegOpenKeyExW(root, key_w.as_ptr(), 0, KEY_READ, &mut hkey) } != ERROR_SUCCESS || hkey.is_null() {
+        return None;
+    }
+    let _guard = RegKeyGuard(hkey);
+
+    let mut index: u32 = 0;
+    loop {
+        let mut name_buf = [0u16; 256];
+        let mut name_len = name_buf.len() as u32;
+        let mut val_type: u32 = 0;
+        let mut data_buf = [0u8; 1024];
+        let mut data_len = data_buf.len() as u32;
+        // SAFETY: Valid key handle and stack buffers.
+        let rc = unsafe {
+            RegEnumValueW(
+                hkey,
+                index,
+                name_buf.as_mut_ptr(),
+                &mut name_len,
+                std::ptr::null_mut(),
+                &mut val_type,
+                data_buf.as_mut_ptr(),
+                &mut data_len,
+            )
+        };
+        if rc == ERROR_NO_MORE_ITEMS {
+            break;
+        }
+        index = index.saturating_add(1);
+        if rc != ERROR_SUCCESS || val_type != REG_SZ || name_len == 0 || data_len < 2 {
+            continue;
+        }
+        let reg_name = OsString::from_wide(&name_buf[..name_len as usize]).to_string_lossy().into_owned();
+        if let Some(ttc_index) = match_registry_font_name(&reg_name, target_face) {
+            let u16_count = (data_len as usize) / 2;
+            let mut u16_vals = Vec::with_capacity(u16_count);
+            for chunk in data_buf[..u16_count * 2].as_chunks::<2>().0 {
+                u16_vals.push(u16::from_le_bytes(*chunk));
+            }
+            let val_str = wide_slice_to_string(&u16_vals);
+            if let Some(path) = resolve_font_path(&val_str) {
+                return Some((path, ttc_index));
+            }
+        }
+    }
+    None
+}
+
+fn resolve_font_file_in_registry(face_name: &str) -> Option<(PathBuf, u32)> {
+    scan_fonts_hive(HKEY_CURRENT_USER, face_name).or_else(|| scan_fonts_hive(HKEY_LOCAL_MACHINE, face_name))
 }
 
 #[cfg(test)]

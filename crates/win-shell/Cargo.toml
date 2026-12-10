@@ -18,8 +18,12 @@ dbg_macro = "warn"
 todo = "warn"
 
 [target.'cfg(windows)'.dependencies]
+crossbeam-deque = { workspace = true }
+parking_lot = { workspace = true }
+rustc-hash = { workspace = true }
 windows-sys = { workspace = true, features = [
     "Win32_Foundation",
+    "Win32_Graphics_Gdi",
     "Win32_Security",
     "Win32_Security_Authorization",
     "Win32_Storage_FileSystem",

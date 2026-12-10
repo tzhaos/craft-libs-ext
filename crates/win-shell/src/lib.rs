@@ -450,6 +450,65 @@ pub fn native_read_dir_bulk_fast(dir: &Path, scratch_buf: &mut Vec<u8>) -> Resul
     }
 }
 
+/// Single directory record emitted by [`native_walk_dir_bulk_parallel`].
+#[derive(Clone, Debug)]
+pub struct WalkDirEntry {
+    pub dir_id: u32,
+    pub parent_dir_id: u32,
+    pub name: String,
+    pub modified_epoch: u64,
+}
+
+/// Single file record emitted by [`native_walk_dir_bulk_parallel`].
+#[derive(Clone, Debug)]
+pub struct WalkFileEntry {
+    pub parent_dir_id: u32,
+    pub name: String,
+    pub logical_bytes: u64,
+    pub allocated_bytes: u64,
+    pub modified_epoch: u64,
+    pub file_attributes: u32,
+    pub file_id: u64,
+}
+
+/// Thread-local arena output returned by one worker thread of [`native_walk_dir_bulk_parallel`].
+#[derive(Debug, Default)]
+pub struct BulkWalkWorkerChunk {
+    pub dirs: Vec<WalkDirEntry>,
+    pub files: Vec<WalkFileEntry>,
+}
+
+/// Aggregated result of [`native_walk_dir_bulk_parallel`].
+#[derive(Debug)]
+pub struct BulkWalkOutput {
+    /// Exclusive upper bound on all allocated `dir_id`s (`0` is always the scan root).
+    pub max_dir_id: u32,
+    pub chunks: Vec<BulkWalkWorkerChunk>,
+    pub skipped_errors: u64,
+}
+
+/// Walks an entire directory tree at maximum non-admin speed using relative `NtOpenFile`
+/// (`RootDirectory = parent_handle`, zero per-directory full-path kernel resolution),
+/// 256 KB `NtQueryDirectoryFile` batches, lock-free per-worker arenas, and batch work-stealing.
+///
+/// `on_progress` receives `(dirs_delta, files_delta, bytes_delta)` periodically from workers.
+pub fn native_walk_dir_bulk_parallel(
+    root: &Path,
+    num_threads: usize,
+    cancel: &AtomicBool,
+    on_progress: &(dyn Fn(u64, u64, u64) + Sync),
+) -> Result<BulkWalkOutput, String> {
+    #[cfg(windows)]
+    {
+        ntfs_scan::walk_dir_bulk_parallel(root, num_threads, cancel, on_progress)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (root, num_threads, cancel, on_progress);
+        Err("Unsupported on non-Windows".to_owned())
+    }
+}
+
 /// Performs a WizTree-style sequential raw NTFS `$MFT` scan on `drive_letter` (e.g. `'C'`).
 /// Requires Administrator elevation; returns `Err` cleanly if access is denied or the volume is non-NTFS.
 pub fn native_scan_ntfs_mft(
@@ -564,6 +623,27 @@ pub fn enumerate_installed_msi_entries(display_name_exact: &str) -> Vec<Installe
     }
 }
 
+/// Resolved live Windows system UI font (`SPI_GETNONCLIENTMETRICS::lfMessageFont`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SystemUiFontInfo {
+    pub face_name: String,
+    pub path: PathBuf,
+    pub ttc_index: u32,
+}
+
+/// Queries Windows' active system UI message font and resolves its actual font file path and TTC face index.
+#[must_use]
+pub fn native_system_ui_font() -> Option<SystemUiFontInfo> {
+    #[cfg(windows)]
+    {
+        process_install::native_system_ui_font()
+    }
+    #[cfg(not(windows))]
+    {
+        None
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{format_shell_menu_path_arg, native_current_user_sid, native_local_time_from_unix, with_cross_process_lock};
@@ -637,5 +717,27 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&dir);
         Ok(())
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn native_system_ui_font_resolves_real_font_file() {
+        let info = super::native_system_ui_font();
+        assert!(info.is_some(), "Windows SPI_GETNONCLIENTMETRICS should resolve an installed UI font");
+        if let Some(font) = info {
+            assert!(!font.face_name.is_empty());
+            assert!(
+                font.path.is_file(),
+                "Resolved Windows UI font path does not exist: {}",
+                font.path.display()
+            );
+            assert!(
+                !font
+                    .path
+                    .file_name()
+                    .is_some_and(|n| n.to_string_lossy().eq_ignore_ascii_case("seguivar.ttf")),
+                "Must not return variable SegUIVar.ttf for ab_glyph rendering"
+            );
+        }
     }
 }

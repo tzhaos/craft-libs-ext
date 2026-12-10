@@ -10,16 +10,18 @@
 
 #![allow(unsafe_code)]
 
-use std::collections::HashMap;
-use std::ffi::{OsString, c_void};
+use std::ffi::c_void;
 use std::mem::{size_of, zeroed};
-use std::os::windows::ffi::{OsStrExt, OsStringExt};
+use std::os::windows::ffi::OsStrExt;
 use std::path::Path;
 use std::ptr::{null, null_mut};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::mpsc;
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, mpsc};
 use std::thread;
+
+use crossbeam_deque::{Injector, Steal, Stealer, Worker};
+use parking_lot::{Condvar, Mutex};
+use rustc_hash::FxHashMap;
 
 use windows_sys::Win32::Foundation::{
     CloseHandle, GetLastError, HANDLE, INVALID_HANDLE_VALUE, NTSTATUS, STATUS_NO_MORE_FILES,
@@ -36,15 +38,34 @@ use windows_sys::Win32::System::IO::DeviceIoControl;
 use windows_sys::Win32::System::Ioctl::{FSCTL_GET_NTFS_VOLUME_DATA, NTFS_VOLUME_DATA_BUFFER};
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
-use super::{FastDirEntry, MftRawEntry, MftScanOutput};
+use super::{
+    BulkWalkOutput, BulkWalkWorkerChunk, FastDirEntry, MftRawEntry, MftScanOutput, WalkDirEntry,
+    WalkFileEntry,
+};
 
 const GENERIC_READ_ACCESS: u32 = 0x8000_0000;
 const FILE_BEGIN_MOVE: u32 = 0;
 const UNIX_TO_WIN_EPOCH_SECS: i64 = 11_644_473_600;
 const FILE_ID_FULL_DIR_INFO_CLASS: u32 = 38;
 const FILE_FULL_DIR_INFO_CLASS: u32 = 2;
-const MFT_CHUNK_BYTES: usize = 4 * 1024 * 1024;
+const FILE_COMPRESSION_INFO_CLASS: u32 = 28;
+const MFT_CHUNK_BYTES: usize = 8 * 1024 * 1024;
+const WALK_SCRATCH_BYTES: usize = 64 * 1024;
 const NTFS_ROOT_FRN: u64 = 5;
+
+const FILE_READ_ATTRIBUTES: u32 = 0x0000_0080;
+const FILE_DIRECTORY_FILE: u32 = 0x0000_0001;
+const FILE_SYNCHRONOUS_IO_NONALERT: u32 = 0x0000_0020;
+const FILE_OPEN_FOR_BACKUP_INTENT: u32 = 0x0000_4000;
+const FILE_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+const FILE_ATTRIBUTE_DIRECTORY: u32 = 0x0000_0010;
+const FILE_ATTRIBUTE_SPARSE_FILE: u32 = 0x0000_0200;
+const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0000_0400;
+const FILE_ATTRIBUTE_OFFLINE: u32 = 0x0000_1000;
+const FILE_ATTRIBUTE_RECALL_ON_OPEN: u32 = 0x0004_0000;
+const FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS: u32 = 0x0040_0000;
+const CLOUD_PLACEHOLDER_MASK: u32 =
+    FILE_ATTRIBUTE_OFFLINE | FILE_ATTRIBUTE_RECALL_ON_OPEN | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS;
 
 const ATTR_STANDARD_INFO: u32 = 0x10;
 const ATTR_ATTRIBUTE_LIST: u32 = 0x20;
@@ -61,8 +82,44 @@ struct IoStatusBlock {
     information: usize,
 }
 
+#[repr(C)]
+struct UnicodeString {
+    length: u16,
+    maximum_length: u16,
+    buffer: *const u16,
+}
+
+#[repr(C)]
+struct ObjectAttributes {
+    length: u32,
+    root_directory: HANDLE,
+    object_name: *const UnicodeString,
+    attributes: u32,
+    security_descriptor: *const c_void,
+    security_quality_of_service: *const c_void,
+}
+
+#[repr(C)]
+struct FileCompressionInfo {
+    compressed_file_size: i64,
+    compression_format: u16,
+    compression_unit_shift: u8,
+    chunk_shift: u8,
+    cluster_shift: u8,
+    reserved: [u8; 3],
+}
+
 #[link(name = "ntdll")]
 unsafe extern "system" {
+    fn NtOpenFile(
+        file_handle: *mut HANDLE,
+        desired_access: u32,
+        object_attributes: *const ObjectAttributes,
+        io_status_block: *mut IoStatusBlock,
+        share_access: u32,
+        open_options: u32,
+    ) -> NTSTATUS;
+
     fn NtQueryDirectoryFile(
         file_handle: HANDLE,
         event: HANDLE,
@@ -76,6 +133,14 @@ unsafe extern "system" {
         file_name: *const c_void,
         restart_scan: u8,
     ) -> NTSTATUS;
+
+    fn NtQueryInformationFile(
+        file_handle: HANDLE,
+        io_status_block: *mut IoStatusBlock,
+        file_information: *mut c_void,
+        length: u32,
+        file_information_class: u32,
+    ) -> NTSTATUS;
 }
 
 struct OwnedHandle(HANDLE);
@@ -83,10 +148,59 @@ struct OwnedHandle(HANDLE);
 impl Drop for OwnedHandle {
     fn drop(&mut self) {
         if !self.0.is_null() && self.0 != INVALID_HANDLE_VALUE {
-            // SAFETY: Owns a valid Win32 kernel handle opened via CreateFileW or OpenProcessToken.
+            // SAFETY: Owns a valid Win32/NT kernel handle opened via CreateFileW, NtOpenFile, or OpenProcessToken.
             unsafe { CloseHandle(self.0) };
         }
     }
+}
+
+/// Process-wide NT kernel handle transferable across worker threads.
+struct SendHandle(OwnedHandle);
+
+// SAFETY: Windows kernel `HANDLE`s are process-global opaque indices safe to pass between threads
+// when ownership is uniquely transferred (never accessed concurrently without synchronization).
+unsafe impl Send for SendHandle {}
+
+/// Zero-intermediate-allocation UTF-16LE byte slice decoder with a single-pass ASCII fast path.
+#[inline]
+fn decode_utf16le_fast(bytes: &[u8]) -> String {
+    let pairs = bytes.as_chunks::<2>().0;
+    let len = pairs.len();
+    // Fast path: 95%+ of Windows file/directory names are pure ASCII.
+    let mut ascii = Vec::with_capacity(len);
+    let mut all_ascii = true;
+    for &pair in pairs {
+        if pair[1] == 0 && pair[0] < 0x80 {
+            ascii.push(pair[0]);
+        } else {
+            all_ascii = false;
+            break;
+        }
+    }
+    if all_ascii {
+        // SAFETY: Every byte pushed into `ascii` was verified `< 0x80` (valid UTF-8).
+        return unsafe { String::from_utf8_unchecked(ascii) };
+    }
+    if len <= 260 {
+        let mut stack = [0_u16; 260];
+        for (dst, &pair) in stack[..len].iter_mut().zip(pairs.iter()) {
+            *dst = u16::from_le_bytes(pair);
+        }
+        String::from_utf16_lossy(&stack[..len])
+    } else {
+        let units: Vec<u16> = pairs.iter().map(|&p| u16::from_le_bytes(p)).collect();
+        String::from_utf16_lossy(&units)
+    }
+}
+
+#[inline]
+fn is_dot_utf16le(bytes: &[u8]) -> bool {
+    (bytes.len() == 2 && bytes[0] == b'.' && bytes[1] == 0)
+        || (bytes.len() == 4
+            && bytes[0] == b'.'
+            && bytes[1] == 0
+            && bytes[2] == b'.'
+            && bytes[3] == 0)
 }
 
 fn to_wide_z(s: &str) -> Vec<u16> {
@@ -254,16 +368,9 @@ fn parse_nt_dir_buffer(buf: &[u8], has_file_id: bool, out: &mut Vec<FastDirEntry
         let name_start = offset + name_field_off;
         let name_end = name_start.saturating_add(name_bytes);
         if name_bytes >= 2 && name_end <= buf.len() && name_bytes.is_multiple_of(2) {
-            let units: Vec<u16> = buf[name_start..name_end]
-                .as_chunks::<2>()
-                .0
-                .iter()
-                .map(|&c| u16::from_le_bytes(c))
-                .collect();
-            let is_dot = (units.len() == 1 && units[0] == b'.' as u16)
-                || (units.len() == 2 && units[0] == b'.' as u16 && units[1] == b'.' as u16);
-            if !is_dot {
-                let name = OsString::from_wide(&units).to_string_lossy().into_owned();
+            let name_slice = &buf[name_start..name_end];
+            if !is_dot_utf16le(name_slice) {
+                let name = decode_utf16le_fast(name_slice);
                 out.push(FastDirEntry {
                     name,
                     logical_bytes: u64::try_from(logical_raw).unwrap_or(0),
@@ -284,6 +391,566 @@ fn parse_nt_dir_buffer(buf: &[u8], has_file_id: bool, out: &mut Vec<FastDirEntry
         }
         offset = next;
     }
+}
+
+// ============================================================================
+// Tier 2B: Chase-Lev Lock-Free Work-Stealing Relative-Handle Walker
+// (`crossbeam-deque` + `NtOpenFile` + 64 KB `NtQueryDirectoryFile`)
+// ============================================================================
+
+struct DirIdBlock {
+    cur: u32,
+    end: u32,
+}
+
+impl DirIdBlock {
+    const CHUNK: u32 = 512;
+
+    const fn empty() -> Self {
+        Self { cur: 0, end: 0 }
+    }
+
+    #[inline]
+    fn alloc(&mut self, global: &AtomicU32) -> u32 {
+        if self.cur >= self.end {
+            let base = global.fetch_add(Self::CHUNK, Ordering::Relaxed);
+            self.cur = base;
+            self.end = base.saturating_add(Self::CHUNK);
+        }
+        let id = self.cur;
+        self.cur = self.cur.saturating_add(1);
+        id
+    }
+}
+
+struct WalkShared<'a> {
+    injector: Injector<(u32, SendHandle)>,
+    stealers: Vec<Stealer<(u32, SendHandle)>>,
+    park_lock: Mutex<usize>, // active (non-sleeping) worker count
+    park_cv: Condvar,
+    sleeping: AtomicUsize,
+    done: AtomicBool,
+    next_dir_id: AtomicU32,
+    skipped_errors: AtomicU64,
+    use_file_id_class: AtomicBool,
+    cancel: &'a AtomicBool,
+    on_progress: &'a (dyn Fn(u64, u64, u64) + Sync),
+}
+
+struct WorkerState {
+    local: Worker<(u32, SendHandle)>,
+    chunk: BulkWalkWorkerChunk,
+    scratch: Vec<u8>,
+    utf16_pool: Vec<u16>,
+    id_block: DirIdBlock,
+    pending_dirs: u64,
+    pending_files: u64,
+    pending_bytes: u64,
+    steal_cursor: usize,
+}
+
+impl WorkerState {
+    fn new(local: Worker<(u32, SendHandle)>, worker_idx: usize) -> Self {
+        Self {
+            local,
+            chunk: BulkWalkWorkerChunk {
+                dirs: Vec::with_capacity(4096),
+                files: Vec::with_capacity(32_768),
+            },
+            scratch: vec![0_u8; WALK_SCRATCH_BYTES],
+            utf16_pool: Vec::with_capacity(8192),
+            id_block: DirIdBlock::empty(),
+            pending_dirs: 0,
+            pending_files: 0,
+            pending_bytes: 0,
+            steal_cursor: worker_idx,
+        }
+    }
+
+    #[inline]
+    fn maybe_flush_progress(&mut self, shared: &WalkShared<'_>) {
+        if self.pending_dirs >= 128 || self.pending_files >= 2048 {
+            (shared.on_progress)(self.pending_dirs, self.pending_files, self.pending_bytes);
+            self.pending_dirs = 0;
+            self.pending_files = 0;
+            self.pending_bytes = 0;
+        }
+    }
+
+    fn flush_progress_all(&mut self, shared: &WalkShared<'_>) {
+        if self.pending_dirs > 0 || self.pending_files > 0 || self.pending_bytes > 0 {
+            (shared.on_progress)(self.pending_dirs, self.pending_files, self.pending_bytes);
+            self.pending_dirs = 0;
+            self.pending_files = 0;
+            self.pending_bytes = 0;
+        }
+    }
+
+    fn pop_or_steal(&mut self, shared: &WalkShared<'_>) -> Option<(u32, SendHandle)> {
+        if let Some(item) = self.local.pop() {
+            return Some(item);
+        }
+        loop {
+            match shared.injector.steal_batch_and_pop(&self.local) {
+                Steal::Success(item) => return Some(item),
+                Steal::Retry => continue,
+                Steal::Empty => break,
+            }
+        }
+        let n = shared.stealers.len();
+        if n == 0 {
+            return None;
+        }
+        for offset in 0..n {
+            let idx = (self.steal_cursor + offset) % n;
+            loop {
+                match shared.stealers[idx].steal_batch_and_pop(&self.local) {
+                    Steal::Success(item) => {
+                        self.steal_cursor = (idx + 1) % n;
+                        return Some(item);
+                    }
+                    Steal::Retry => continue,
+                    Steal::Empty => break,
+                }
+            }
+        }
+        None
+    }
+}
+
+#[inline]
+fn open_child_dir_relative(parent: HANDLE, name_utf16: &[u16]) -> Option<SendHandle> {
+    let byte_len = u16::try_from(name_utf16.len().saturating_mul(2)).ok()?;
+    let uname = UnicodeString {
+        length: byte_len,
+        maximum_length: byte_len,
+        buffer: name_utf16.as_ptr(),
+    };
+    let oa = ObjectAttributes {
+        length: size_of::<ObjectAttributes>() as u32,
+        root_directory: parent,
+        object_name: &uname,
+        attributes: 0,
+        security_descriptor: null(),
+        security_quality_of_service: null(),
+    };
+    let mut handle: HANDLE = null_mut();
+    let mut iosb = IoStatusBlock {
+        status: 0,
+        information: 0,
+    };
+    // SAFETY: `parent` is a valid directory handle; `uname` and `oa` remain valid for the synchronous syscall.
+    let status = unsafe {
+        NtOpenFile(
+            &mut handle,
+            FILE_LIST_DIRECTORY | SYNCHRONIZE,
+            &oa,
+            &mut iosb,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            FILE_DIRECTORY_FILE
+                | FILE_SYNCHRONOUS_IO_NONALERT
+                | FILE_OPEN_FOR_BACKUP_INTENT
+                | FILE_OPEN_REPARSE_POINT,
+        )
+    };
+    if status >= 0 && !handle.is_null() && handle != INVALID_HANDLE_VALUE {
+        Some(SendHandle(OwnedHandle(handle)))
+    } else {
+        None
+    }
+}
+
+/// Queries physical on-disk allocation for rare large sparse files (>= 16 MB, e.g. WSL2 `ext4.vhdx`)
+/// via relative `NtOpenFile` (`FILE_READ_ATTRIBUTES` only — zero data access, zero cloud hydration)
+/// + `NtQueryInformationFile(FileCompressionInformation)`.
+fn query_sparse_allocated_relative(parent: HANDLE, name_utf16: &[u16], fallback: u64) -> u64 {
+    let Ok(byte_len) = u16::try_from(name_utf16.len().saturating_mul(2)) else {
+        return fallback;
+    };
+    let uname = UnicodeString {
+        length: byte_len,
+        maximum_length: byte_len,
+        buffer: name_utf16.as_ptr(),
+    };
+    let oa = ObjectAttributes {
+        length: size_of::<ObjectAttributes>() as u32,
+        root_directory: parent,
+        object_name: &uname,
+        attributes: 0,
+        security_descriptor: null(),
+        security_quality_of_service: null(),
+    };
+    let mut handle: HANDLE = null_mut();
+    let mut iosb = IoStatusBlock {
+        status: 0,
+        information: 0,
+    };
+    // SAFETY: Read-only attribute handle open relative to `parent`; never touches file data streams.
+    let status = unsafe {
+        NtOpenFile(
+            &mut handle,
+            FILE_READ_ATTRIBUTES | SYNCHRONIZE,
+            &oa,
+            &mut iosb,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            FILE_SYNCHRONOUS_IO_NONALERT | FILE_OPEN_REPARSE_POINT,
+        )
+    };
+    if status < 0 || handle.is_null() || handle == INVALID_HANDLE_VALUE {
+        return fallback;
+    }
+    let _guard = OwnedHandle(handle);
+    let mut info: FileCompressionInfo = unsafe { zeroed() };
+    let mut q_iosb = IoStatusBlock {
+        status: 0,
+        information: 0,
+    };
+    // SAFETY: `handle` is valid and `info` is properly sized for FileCompressionInformation (class 28).
+    let q_status = unsafe {
+        NtQueryInformationFile(
+            handle,
+            &mut q_iosb,
+            (&mut info as *mut FileCompressionInfo).cast::<c_void>(),
+            size_of::<FileCompressionInfo>() as u32,
+            FILE_COMPRESSION_INFO_CLASS,
+        )
+    };
+    if q_status >= 0 && info.compressed_file_size >= 0 {
+        info.compressed_file_size as u64
+    } else {
+        fallback
+    }
+}
+
+pub(super) fn walk_dir_bulk_parallel(
+    root: &Path,
+    num_threads: usize,
+    cancel: &AtomicBool,
+    on_progress: &(dyn Fn(u64, u64, u64) + Sync),
+) -> Result<BulkWalkOutput, String> {
+    let wide: Vec<u16> = root.as_os_str().encode_wide().chain([0]).collect();
+    // SAFETY: Opens root directory handle once with read-only list access.
+    let root_raw = unsafe {
+        CreateFileW(
+            wide.as_ptr(),
+            FILE_LIST_DIRECTORY | SYNCHRONIZE,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            null(),
+            OPEN_EXISTING,
+            FILE_FLAG_BACKUP_SEMANTICS,
+            null_mut(),
+        )
+    };
+    if root_raw.is_null() || root_raw == INVALID_HANDLE_VALUE {
+        let err = unsafe { GetLastError() };
+        return Err(format!("OpenDir failed ({err})"));
+    }
+    let root_handle = SendHandle(OwnedHandle(root_raw));
+    let threads = num_threads.clamp(1, 32);
+
+    let mut local_workers = Vec::with_capacity(threads);
+    let mut stealers = Vec::with_capacity(threads);
+    for _ in 0..threads {
+        let w = Worker::new_lifo();
+        stealers.push(w.stealer());
+        local_workers.push(w);
+    }
+
+    let injector = Injector::new();
+    injector.push((0, root_handle));
+
+    let shared = WalkShared {
+        injector,
+        stealers,
+        park_lock: Mutex::new(threads),
+        park_cv: Condvar::new(),
+        sleeping: AtomicUsize::new(0),
+        done: AtomicBool::new(false),
+        next_dir_id: AtomicU32::new(1),
+        skipped_errors: AtomicU64::new(0),
+        use_file_id_class: AtomicBool::new(true),
+        cancel,
+        on_progress,
+    };
+
+    let chunks: Vec<BulkWalkWorkerChunk> = thread::scope(|scope| {
+        let mut handles = Vec::with_capacity(threads);
+        for (idx, w) in local_workers.into_iter().enumerate() {
+            let s = &shared;
+            handles.push(scope.spawn(move || walk_worker_main(s, w, idx)));
+        }
+        let mut out = Vec::with_capacity(threads);
+        for h in handles {
+            if let Ok(chunk) = h.join() {
+                out.push(chunk);
+            }
+        }
+        out
+    });
+
+    Ok(BulkWalkOutput {
+        max_dir_id: shared.next_dir_id.load(Ordering::Relaxed),
+        chunks,
+        skipped_errors: shared.skipped_errors.load(Ordering::Relaxed),
+    })
+}
+
+fn walk_worker_main(
+    shared: &WalkShared<'_>,
+    local: Worker<(u32, SendHandle)>,
+    worker_idx: usize,
+) -> BulkWalkWorkerChunk {
+    let mut state = WorkerState::new(local, worker_idx);
+    loop {
+        if shared.cancel.load(Ordering::Relaxed) {
+            shared.done.store(true, Ordering::Release);
+            shared.park_cv.notify_all();
+            break;
+        }
+        if let Some((dir_id, handle)) = state.pop_or_steal(shared) {
+            visit_dir_relative(dir_id, handle, 0, shared, &mut state);
+            continue;
+        }
+
+        // Park under parking_lot Mutex only when ALL deques appear empty.
+        let mut active = shared.park_lock.lock();
+        if let Some((dir_id, handle)) = state.pop_or_steal(shared) {
+            drop(active);
+            visit_dir_relative(dir_id, handle, 0, shared, &mut state);
+            continue;
+        }
+        *active = active.saturating_sub(1);
+        if *active == 0 || shared.cancel.load(Ordering::Relaxed) {
+            shared.done.store(true, Ordering::Release);
+            shared.park_cv.notify_all();
+            break;
+        }
+        shared.sleeping.fetch_add(1, Ordering::Relaxed);
+        shared.park_cv.wait(&mut active);
+        shared.sleeping.fetch_sub(1, Ordering::Relaxed);
+        if shared.done.load(Ordering::Acquire) {
+            break;
+        }
+        *active += 1;
+    }
+    state.flush_progress_all(shared);
+    state.chunk
+}
+
+fn visit_dir_relative(
+    dir_id: u32,
+    dir_handle: SendHandle,
+    depth: usize,
+    shared: &WalkShared<'_>,
+    state: &mut WorkerState,
+) {
+    const MAX_DFS_DEPTH: usize = 48;
+
+    state.pending_dirs += 1;
+    let pool_mark = state.utf16_pool.len();
+    let mut pending_subdirs: Vec<(u32, usize, usize)> = Vec::new();
+    let mut use_file_id = shared.use_file_id_class.load(Ordering::Relaxed);
+    let mut restart = 1_u8;
+    let mut had_any_batch = false;
+
+    loop {
+        if shared.cancel.load(Ordering::Relaxed) {
+            state.utf16_pool.truncate(pool_mark);
+            return;
+        }
+        let class = if use_file_id {
+            FILE_ID_FULL_DIR_INFO_CLASS
+        } else {
+            FILE_FULL_DIR_INFO_CLASS
+        };
+        let mut iosb = IoStatusBlock {
+            status: 0,
+            information: 0,
+        };
+        // SAFETY: `dir_handle` is a valid directory handle; `state.scratch` is a valid 64 KB writable buffer.
+        let status = unsafe {
+            NtQueryDirectoryFile(
+                dir_handle.0.0,
+                null_mut(),
+                null(),
+                null(),
+                &mut iosb,
+                state.scratch.as_mut_ptr().cast::<c_void>(),
+                state.scratch.len() as u32,
+                class,
+                0,
+                null(),
+                restart,
+            )
+        };
+        restart = 0;
+
+        if status == STATUS_NO_MORE_FILES {
+            break;
+        }
+        if status < 0 {
+            if use_file_id && !had_any_batch {
+                use_file_id = false;
+                shared.use_file_id_class.store(false, Ordering::Relaxed);
+                restart = 1;
+                continue;
+            }
+            if !had_any_batch {
+                shared.skipped_errors.fetch_add(1, Ordering::Relaxed);
+            }
+            break;
+        }
+        if iosb.information == 0 {
+            break;
+        }
+        had_any_batch = true;
+
+        let filled_len = iosb.information.min(state.scratch.len());
+        let name_field_off = if use_file_id { 0x50 } else { 0x44 };
+        let mut offset = 0_usize;
+
+        while offset + name_field_off <= filled_len {
+            let Some(next_delta) = read_u32_le(&state.scratch[..filled_len], offset) else {
+                break;
+            };
+            let mtime_raw = read_i64_le(&state.scratch[..filled_len], offset + 0x18).unwrap_or(0);
+            let logical_raw = read_i64_le(&state.scratch[..filled_len], offset + 0x28).unwrap_or(0);
+            let alloc_raw = read_i64_le(&state.scratch[..filled_len], offset + 0x30).unwrap_or(0);
+            let attrs = read_u32_le(&state.scratch[..filled_len], offset + 0x38).unwrap_or(0);
+            let name_bytes = read_u32_le(&state.scratch[..filled_len], offset + 0x3C).unwrap_or(0) as usize;
+            let file_id = if use_file_id {
+                read_u64_le(&state.scratch[..filled_len], offset + 0x48).unwrap_or(0)
+            } else {
+                0
+            };
+
+            let name_start = offset + name_field_off;
+            let name_end = name_start.saturating_add(name_bytes);
+            if name_bytes >= 2 && name_end <= filled_len && name_bytes.is_multiple_of(2) {
+                let name_slice = &state.scratch[name_start..name_end];
+                if !is_dot_utf16le(name_slice) {
+                    let is_dir = (attrs & FILE_ATTRIBUTE_DIRECTORY) != 0;
+                    let is_reparse = (attrs & FILE_ATTRIBUTE_REPARSE_POINT) != 0;
+
+                    if is_dir {
+                        if !is_reparse {
+                            let child_id = state.id_block.alloc(&shared.next_dir_id);
+                            let name = decode_utf16le_fast(name_slice);
+                            state.chunk.dirs.push(WalkDirEntry {
+                                dir_id: child_id,
+                                parent_dir_id: dir_id,
+                                name,
+                                modified_epoch: filetime_to_unix_secs(mtime_raw),
+                            });
+                            let u_start = state.utf16_pool.len();
+                            for &pair in name_slice.as_chunks::<2>().0 {
+                                state.utf16_pool.push(u16::from_le_bytes(pair));
+                            }
+                            let u_end = state.utf16_pool.len();
+                            pending_subdirs.push((child_id, u_start, u_end));
+                        }
+                    } else {
+                        let logical_bytes = u64::try_from(logical_raw).unwrap_or(0);
+                        let mut allocated_bytes = u64::try_from(alloc_raw).unwrap_or(0);
+                        let is_cloud = (attrs & CLOUD_PLACEHOLDER_MASK) != 0;
+                        // Rare large sparse file (e.g. WSL2 ext4.vhdx): query exact physical allocation
+                        // via relative attribute-only NT handle (zero full-path walk, zero Defender data scan).
+                        if !is_cloud
+                            && (attrs & FILE_ATTRIBUTE_SPARSE_FILE) != 0
+                            && logical_bytes >= 16 * 1024 * 1024
+                            && allocated_bytes >= logical_bytes
+                        {
+                            let mut stack = [0_u16; 260];
+                            let pairs = name_slice.as_chunks::<2>().0;
+                            if pairs.len() <= stack.len() {
+                                for (dst, &p) in stack[..pairs.len()].iter_mut().zip(pairs.iter()) {
+                                    *dst = u16::from_le_bytes(p);
+                                }
+                                allocated_bytes = query_sparse_allocated_relative(
+                                    dir_handle.0.0,
+                                    &stack[..pairs.len()],
+                                    allocated_bytes,
+                                );
+                            }
+                        }
+                        let name = decode_utf16le_fast(name_slice);
+                        state.pending_files += 1;
+                        state.pending_bytes = state.pending_bytes.saturating_add(if is_cloud {
+                            0
+                        } else {
+                            allocated_bytes
+                        });
+                        state.chunk.files.push(WalkFileEntry {
+                            parent_dir_id: dir_id,
+                            name,
+                            logical_bytes,
+                            allocated_bytes,
+                            modified_epoch: filetime_to_unix_secs(mtime_raw),
+                            file_attributes: attrs,
+                            file_id,
+                        });
+                    }
+                }
+            }
+
+            if next_delta == 0 {
+                break;
+            }
+            let next = offset.saturating_add(next_delta as usize);
+            if next <= offset {
+                break;
+            }
+            offset = next;
+        }
+    }
+
+    state.maybe_flush_progress(shared);
+
+    // Push child handles onto this worker's lock-free Chase-Lev deque (up to a tight cap so open
+    // handle count stays tiny), letting idle peers steal immediately with zero mutex contention!
+    let total = pending_subdirs.len();
+    let mut idx = 0_usize;
+    while idx < total {
+        if shared.cancel.load(Ordering::Relaxed) {
+            break;
+        }
+        // Keep a healthy stealable window (up to 32 handles) on our lock-free deque while peers exist.
+        let mut pushed_any = false;
+        while idx + 1 < total && state.local.len() < 32 {
+            let (cid, u_start, u_end) = pending_subdirs[idx];
+            idx += 1;
+            if let Some(ch) =
+                open_child_dir_relative(dir_handle.0.0, &state.utf16_pool[u_start..u_end])
+            {
+                state.local.push((cid, ch));
+                pushed_any = true;
+            } else {
+                shared.skipped_errors.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+        if pushed_any && shared.sleeping.load(Ordering::Relaxed) > 0 {
+            // Take park_lock briefly so we never miss a worker transitioning to sleep.
+            let _guard = shared.park_lock.lock();
+            shared.park_cv.notify_all();
+        }
+
+        let (cid, u_start, u_end) = pending_subdirs[idx];
+        idx += 1;
+        let Some(child_handle) =
+            open_child_dir_relative(dir_handle.0.0, &state.utf16_pool[u_start..u_end])
+        else {
+            shared.skipped_errors.fetch_add(1, Ordering::Relaxed);
+            continue;
+        };
+
+        if depth + 1 < MAX_DFS_DEPTH {
+            visit_dir_relative(cid, child_handle, depth + 1, shared, state);
+        } else {
+            state.local.push((cid, child_handle));
+        }
+    }
+
+    state.utf16_pool.truncate(pool_mark);
 }
 
 // ============================================================================
@@ -647,11 +1314,11 @@ fn stream_and_parse_mft_parallel(
     runs: &[DiskRun],
     cancel: &AtomicBool,
     on_progress: &(dyn Fn(u64, u64) + Sync),
-) -> Result<(HashMap<u64, ParsedRecord>, Vec<ParsedRecord>), String> {
+) -> Result<(FxHashMap<u64, ParsedRecord>, Vec<ParsedRecord>), String> {
     let workers = thread::available_parallelism()
         .map(std::num::NonZeroUsize::get)
         .unwrap_or(4)
-        .clamp(2, 8);
+        .clamp(2, 12);
     let rec_size = layout.bytes_per_record;
     let sector_size = layout.bytes_per_sector;
     let cluster_size = layout.bytes_per_cluster;
@@ -747,7 +1414,8 @@ fn stream_and_parse_mft_parallel(
     drop(work_tx);
 
     let est_records = (layout.mft_valid_data_len / rec_size as u64).min(2_000_000) as usize;
-    let mut base_map: HashMap<u64, ParsedRecord> = HashMap::with_capacity(est_records / 2);
+    let mut base_map: FxHashMap<u64, ParsedRecord> = FxHashMap::default();
+    base_map.reserve(est_records / 2);
     let mut ext_records = Vec::new();
     for chunk_out in res_rx {
         for rec in chunk_out.base_records {
@@ -914,13 +1582,7 @@ fn parse_file_name_attr(attr: &[u8], out: &mut ParsedRecord) {
     if name_len == 0 || name_end > body.len() {
         return;
     }
-    let units: Vec<u16> = body[0x42..name_end]
-        .as_chunks::<2>()
-        .0
-        .iter()
-        .map(|&c| u16::from_le_bytes(c))
-        .collect();
-    let name = OsString::from_wide(&units).to_string_lossy().into_owned();
+    let name = decode_utf16le_fast(&body[0x42..name_end]);
     out.names.push(NameLink {
         parent_frn,
         name,
@@ -1010,7 +1672,7 @@ fn deduplicate_dos_aliases(names: Vec<NameLink>) -> Vec<NameLink> {
     kept
 }
 
-fn flatten_mft_records(base_map: HashMap<u64, ParsedRecord>) -> Vec<MftRawEntry> {
+fn flatten_mft_records(base_map: FxHashMap<u64, ParsedRecord>) -> Vec<MftRawEntry> {
     let mut entries = Vec::with_capacity(base_map.len());
     for rec in base_map.into_values() {
         // Skip NTFS system metafiles (FRN 0..15) except Root Directory (FRN 5).
