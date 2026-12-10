@@ -128,6 +128,56 @@ pub(crate) fn live_ctrl_shift() -> (bool, bool) {
     (ctrl, shift)
 }
 
+pub(crate) fn read_rich_snapshot() -> crate::OsClipboardRichSnapshot {
+    let source_app = crate::windows_listener::detect_clipboard_source_app();
+    let Ok(_clip) = ClipboardGuard::open() else {
+        return crate::OsClipboardRichSnapshot::Empty;
+    };
+    if crate::windows_listener::is_clipboard_sensitive_locked() {
+        return crate::OsClipboardRichSnapshot::SensitiveSkipped;
+    }
+
+    // 1. Live file drop list (`CF_HDROP`)
+    // SAFETY: Clipboard is open and held by `_clip`.
+    if unsafe { IsClipboardFormatAvailable(CF_HDROP) } != 0
+        && let Some(paths) = read_hdrop_locked()
+        && !paths.is_empty()
+    {
+        let effect = read_drop_effect_locked().unwrap_or(FileClipboardEffect::Copy);
+        return crate::OsClipboardRichSnapshot::Files { paths, effect, source_app };
+    }
+
+    // 2. Lossless PNG registered format
+    let png_fmt = register_format("PNG");
+    // SAFETY: Clipboard is held open by `_clip`.
+    if png_fmt != 0
+        && unsafe { IsClipboardFormatAvailable(png_fmt) } != 0
+        && let Some((png_bytes, width, height)) = read_png_locked(png_fmt)
+    {
+        return crate::OsClipboardRichSnapshot::ImagePng { png_bytes, width, height, source_app };
+    }
+
+    // 3. Standard Win32 CF_DIB bitmap
+    // SAFETY: Clipboard is held open by `_clip`.
+    if unsafe { IsClipboardFormatAvailable(CF_DIB) } != 0
+        && let Some((png_bytes, width, height)) = read_dib_as_png_locked()
+    {
+        return crate::OsClipboardRichSnapshot::ImagePng { png_bytes, width, height, source_app };
+    }
+
+    // 4. Plain Unicode text (+ optional HTML Format)
+    // SAFETY: Clipboard is held open by `_clip`.
+    if unsafe { IsClipboardFormatAvailable(CF_UNICODETEXT) } != 0
+        && let Some(text) = read_unicode_text_locked()
+        && !text.is_empty()
+    {
+        let rich_html = crate::windows_listener::read_html_format_locked();
+        return crate::OsClipboardRichSnapshot::Text { text, rich_html, source_app };
+    }
+
+    crate::OsClipboardRichSnapshot::Empty
+}
+
 pub(crate) fn read_snapshot() -> OsClipboardSnapshot {
     let Ok(_clip) = ClipboardGuard::open() else {
         return OsClipboardSnapshot::Empty;

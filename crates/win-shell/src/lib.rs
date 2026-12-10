@@ -18,6 +18,8 @@ mod process_install;
 #[cfg(windows)]
 mod shell_menu;
 #[cfg(windows)]
+mod uninstall;
+#[cfg(windows)]
 mod win;
 
 /// Physical/logical volume classification reported by Win32 `GetDriveTypeW`.
@@ -641,6 +643,206 @@ pub fn native_system_ui_font() -> Option<SystemUiFontInfo> {
     #[cfg(not(windows))]
     {
         None
+    }
+}
+
+/// Windows Registry root hive for UninstallCraft & leftover operations.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum RegHive {
+    Hklm,
+    Hkcu,
+}
+
+/// 64-bit / 32-bit WOW64 Registry view.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum RegView {
+    Native64,
+    Wow32,
+    Default,
+}
+
+/// Raw Win32 / Desktop application metadata read directly from `HKLM`/`HKCU` Uninstall hives.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RawUninstallApp {
+    pub hive: RegHive,
+    pub view: RegView,
+    pub subkey_name: String,
+    pub registry_subkey: String,
+    pub full_reg_path: String,
+    pub display_name: String,
+    pub display_version: String,
+    pub publisher: String,
+    pub install_date: String,
+    pub install_location: Option<PathBuf>,
+    pub uninstall_string: String,
+    pub quiet_uninstall_string: String,
+    pub display_icon: String,
+    pub url_info_about: String,
+    pub estimated_size_kb: u32,
+    pub system_component: bool,
+    pub windows_installer: bool,
+    pub no_remove: bool,
+    pub parent_key_name: String,
+    pub release_type: String,
+}
+
+/// Raw Microsoft Store / UWP / Appx package read natively from Windows AppModel registry hives.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RawUwpPackage {
+    pub package_full_name: String,
+    pub package_family_name: String,
+    pub display_name: String,
+    pub publisher: String,
+    pub version: String,
+    pub install_location: Option<PathBuf>,
+    pub is_framework: bool,
+    pub is_system_non_removable: bool,
+}
+
+/// Registry key or value matched during post-uninstall leftover inspection.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct RegMatchEntry {
+    pub hive: RegHive,
+    pub view: RegView,
+    pub subkey: String,
+    pub value_name: Option<String>,
+    pub display_path: String,
+}
+
+/// Enumerates all installed desktop applications across `HKLM` (64/32) and `HKCU` Uninstall hives.
+#[must_use]
+pub fn native_enumerate_uninstall_apps() -> Vec<RawUninstallApp> {
+    #[cfg(windows)]
+    {
+        uninstall::enumerate_uninstall_apps()
+    }
+    #[cfg(not(windows))]
+    {
+        Vec::new()
+    }
+}
+
+/// Enumerates installed UWP / Microsoft Store packages directly via Windows AppModel registry hives.
+#[must_use]
+pub fn native_enumerate_uwp_packages() -> Vec<RawUwpPackage> {
+    #[cfg(windows)]
+    {
+        uninstall::enumerate_uwp_packages()
+    }
+    #[cfg(not(windows))]
+    {
+        Vec::new()
+    }
+}
+
+/// Scans non-system `Software` & `Run` registry trees for leftover entries matching `tokens`.
+#[must_use]
+pub fn native_scan_registry_leftovers(tokens: &[String]) -> Vec<RegMatchEntry> {
+    #[cfg(windows)]
+    {
+        uninstall::scan_registry_leftovers(tokens)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = tokens;
+        Vec::new()
+    }
+}
+
+/// Exports registry entries to a `.reg` backup file before deletion.
+pub fn native_export_reg_backup(entries: &[RegMatchEntry], dest_path: &Path) -> Result<usize, String> {
+    #[cfg(windows)]
+    {
+        uninstall::export_reg_backup(entries, dest_path)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (entries, dest_path);
+        Ok(0)
+    }
+}
+
+/// Deletes a non-protected registry subtree via `RegDeleteTreeW`.
+pub fn native_delete_registry_key(hive: RegHive, view: RegView, subkey: &str) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        uninstall::delete_registry_key(hive, view, subkey)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (hive, view, subkey);
+        Ok(())
+    }
+}
+
+/// Deletes a specific registry value via `RegDeleteValueW`.
+pub fn native_delete_registry_value(hive: RegHive, view: RegView, subkey: &str, value_name: &str) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        uninstall::delete_registry_value(hive, view, subkey, value_name)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (hive, view, subkey, value_name);
+        Ok(())
+    }
+}
+
+/// Opens `regedit.exe` directly at `full_reg_path`.
+pub fn native_open_regedit_at(full_reg_path: &str) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        uninstall::open_regedit_at(full_reg_path)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = full_reg_path;
+        Ok(())
+    }
+}
+
+/// Enumerates all running processes whose executable lives inside `target_dir`.
+#[must_use]
+pub fn native_enumerate_all_processes_in_dir(target_dir: &Path, exclude_pid: u32) -> Vec<RunningProcessInfo> {
+    #[cfg(windows)]
+    {
+        uninstall::enumerate_all_processes_in_dir(target_dir, exclude_pid)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (target_dir, exclude_pid);
+        Vec::new()
+    }
+}
+
+/// Terminates a running process by PID (only for user-confirmed Force Removal).
+pub fn native_terminate_pid(pid: u32) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        uninstall::terminate_pid(pid)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = pid;
+        Ok(())
+    }
+}
+
+/// Executes a command via `ShellExecuteExW` (`"open"` or `"runas"`) and waits until exit.
+pub fn native_shell_execute_wait(
+    verb: &str,
+    file: &str,
+    params: Option<&str>,
+    dir: Option<&str>,
+) -> Result<u32, String> {
+    #[cfg(windows)]
+    {
+        uninstall::shell_execute_wait(verb, file, params, dir)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (verb, file, params, dir);
+        Ok(0)
     }
 }
 

@@ -21,6 +21,8 @@ use serde::{Deserialize, Serialize};
 mod sqlite_store;
 #[cfg(windows)]
 mod windows_impl;
+#[cfg(windows)]
+mod windows_listener;
 
 /// Maximum text length stored per persisted text clip (64 KB) to prevent unbounded disk bloat.
 pub const MAX_PERSISTED_TEXT_BYTES: usize = 64 * 1024;
@@ -52,6 +54,30 @@ pub enum OsClipboardSnapshot {
     },
     /// Plain Unicode text (`CF_UNICODETEXT`).
     Text(String),
+    Empty,
+}
+
+/// Privacy-aware rich OS clipboard snapshot including source process name & optional HTML payload.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum OsClipboardRichSnapshot {
+    /// Clipboard carries a Windows privacy/password-manager exclusion flag — MUST NOT be recorded.
+    SensitiveSkipped,
+    Files {
+        paths: Vec<PathBuf>,
+        effect: FileClipboardEffect,
+        source_app: String,
+    },
+    ImagePng {
+        png_bytes: Vec<u8>,
+        width: u32,
+        height: u32,
+        source_app: String,
+    },
+    Text {
+        text: String,
+        rich_html: Option<String>,
+        source_app: String,
+    },
     Empty,
 }
 
@@ -531,6 +557,121 @@ pub fn write_os_clipboard_image_png(png_bytes: &[u8]) -> Result<(), String> {
     {
         let _ = png_bytes;
         Ok(())
+    }
+}
+
+/// Reads a privacy-aware rich snapshot (respecting password-manager exclusion markers + source app).
+#[must_use]
+pub fn read_os_clipboard_rich() -> OsClipboardRichSnapshot {
+    #[cfg(windows)]
+    {
+        windows_impl::read_rich_snapshot()
+    }
+    #[cfg(not(windows))]
+    {
+        OsClipboardRichSnapshot::Empty
+    }
+}
+
+/// Captures the currently focused OS window handle (`HWND`) for seamless paste-back restoration.
+#[must_use]
+pub fn capture_foreground_hwnd() -> usize {
+    #[cfg(windows)]
+    {
+        windows_listener::capture_foreground_hwnd()
+    }
+    #[cfg(not(windows))]
+    {
+        0
+    }
+}
+
+/// Restores focus to `target_hwnd` and dispatches a synthetic `Ctrl+V` keystroke.
+pub fn restore_focus_and_send_ctrl_v(target_hwnd: usize) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        windows_listener::restore_focus_and_send_ctrl_v(target_hwnd)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = target_hwnd;
+        Ok(())
+    }
+}
+
+/// RAII handle to the background Win32 `WM_CLIPBOARDUPDATE` + global `Alt+V` listener thread.
+pub struct ClipboardEventHandle {
+    #[cfg(windows)]
+    _inner: windows_listener::ClipboardListenerHandle,
+}
+
+/// Spawns a zero-polling-CPU Win32 message-only clipboard listener (+ optional global `Alt+V` hotkey).
+#[must_use]
+pub fn spawn_clipboard_listener(
+    register_alt_v: bool,
+    on_clip_change: std::sync::Arc<dyn Fn() + Send + Sync>,
+    on_hotkey: std::sync::Arc<dyn Fn(usize) + Send + Sync>,
+) -> ClipboardEventHandle {
+    #[cfg(windows)]
+    {
+        ClipboardEventHandle {
+            _inner: windows_listener::ClipboardListenerHandle::spawn(
+                register_alt_v,
+                on_clip_change,
+                on_hotkey,
+            ),
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (register_alt_v, on_clip_change, on_hotkey);
+        ClipboardEventHandle {}
+    }
+}
+
+/// Runs Windows 10/11 built-in offline WinRT OCR (`Windows.Media.Ocr.OcrEngine`) on a PNG file path.
+pub fn run_windows_offline_ocr(png_path: &Path) -> Result<String, String> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        use std::process::Command;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        if !png_path.is_file() {
+            return Err("Image file does not exist".to_owned());
+        }
+        let escaped = png_path.to_string_lossy().replace('\'', "''");
+        let ps = format!(
+            "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; \
+             Add-Type -AssemblyName System.Runtime.WindowsRuntime; \
+             $asTaskGeneric = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object {{ $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1' }})[0]; \
+             function Await($WinRtTask, $ResultType) {{ $asTask = $asTaskGeneric.MakeGenericMethod($ResultType); $netTask = $asTask.Invoke($null, @($WinRtTask)); $netTask.Wait(-1) | Out-Null; $netTask.Result }}; \
+             [Windows.Storage.StorageFile,Windows.Storage,ContentType=WindowsRuntime] | Out-Null; \
+             [Windows.Graphics.Imaging.BitmapDecoder,Windows.Graphics.Imaging,ContentType=WindowsRuntime] | Out-Null; \
+             [Windows.Media.Ocr.OcrEngine,Windows.Media.Ocr,ContentType=WindowsRuntime] | Out-Null; \
+             $file = Await ([Windows.Storage.StorageFile]::GetFileFromPathAsync('{escaped}')) ([Windows.Storage.StorageFile]); \
+             $stream = Await ($file.OpenAsync([Windows.Storage.FileAccessMode]::Read)) ([Windows.Storage.Streams.IRandomAccessStream]); \
+             $decoder = Await ([Windows.Graphics.Imaging.BitmapDecoder]::CreateAsync($stream)) ([Windows.Graphics.Imaging.BitmapDecoder]); \
+             $bmp = Await ($decoder.GetSoftwareBitmapAsync()) ([Windows.Graphics.Imaging.SoftwareBitmap]); \
+             $engine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromUserProfileLanguages(); \
+             if ($null -eq $engine) {{ throw 'Windows OCR engine unavailable for current profile languages' }}; \
+             $res = Await ($engine.RecognizeAsync($bmp)) ([Windows.Media.Ocr.OcrResult]); \
+             Write-Output $res.Text"
+        );
+        let out = Command::new("powershell.exe")
+            .args(["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", &ps])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+            .map_err(|e| format!("Failed to invoke Windows OCR: {e}"))?;
+        if !out.status.success() {
+            let err = String::from_utf8_lossy(&out.stderr).trim().to_owned();
+            return Err(if err.is_empty() { "Windows OCR failed".to_owned() } else { err });
+        }
+        Ok(String::from_utf8_lossy(&out.stdout).trim().to_owned())
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = png_path;
+        Err("Windows OCR is only supported on Windows".to_owned())
     }
 }
 
