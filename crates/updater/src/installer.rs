@@ -29,7 +29,7 @@ use craft_update::self_update::{self, Install};
 use craft_update::{App, PackageKind, Paths};
 use serde::{Deserialize, Serialize};
 
-use crate::downloader::verify_sha256;
+use crate::downloader::{sha256_file, verify_sha256};
 
 /// CLI flag invoking the v2 JSON-manifest post-exit update helper.
 pub const FINISH_UPDATE_V2_FLAG: &str = "--finish-update-v2";
@@ -62,6 +62,58 @@ fn error_record_file(app_id: &str) -> String {
 
 fn helper_exe_name(app_id: &str) -> String {
     format!("{app_id}-updater.exe")
+}
+
+fn updating_lock_name(app_id: &str) -> String {
+    format!("{app_id}-updating.lock")
+}
+
+/// Returns the cross-process lock path held exclusively while a post-exit update is actively applying.
+#[must_use]
+pub fn updating_lock_path(paths: &Paths, app_id: &str) -> PathBuf {
+    paths.cache.join(updating_lock_name(app_id))
+}
+
+/// Checks whether a post-exit self-update helper is currently replacing this application's files.
+///
+/// Returns `false` immediately during normal startup. If an update is actively in progress, waits
+/// up to `timeout` for the helper to finish releasing its exclusive barrier lock and returns `true`.
+#[must_use]
+pub fn wait_if_update_in_progress(app: &App, timeout: Duration) -> bool {
+    let Ok(paths) = Paths::for_app(app) else {
+        return false;
+    };
+    let lock_path = updating_lock_path(&paths, app.id);
+    wait_if_lock_held(&lock_path, timeout)
+}
+
+fn wait_if_lock_held(lock_path: &Path, timeout: Duration) -> bool {
+    if !lock_path.exists() {
+        return false;
+    }
+    let try_probe = || {
+        let mut opts = OpenOptions::new();
+        opts.write(true);
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            opts.share_mode(0);
+        }
+        opts.open(lock_path).is_ok()
+    };
+    if try_probe() {
+        // Stale leftover lock file from an abrupt crash; clean up and continue startup normally.
+        let _ = std::fs::remove_file(lock_path);
+        return false;
+    }
+    let deadline = std::time::Instant::now() + timeout;
+    while std::time::Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(120));
+        if !lock_path.exists() || try_probe() {
+            return true;
+        }
+    }
+    true
 }
 
 fn env_prefix(app_id: &str) -> String {
@@ -127,6 +179,12 @@ pub struct UpdatePlan {
     pub done_path: PathBuf,
     pub error_path: PathBuf,
     pub staging_dir: PathBuf,
+    #[serde(default)]
+    pub updating_lock_path: Option<PathBuf>,
+    #[serde(default)]
+    pub relaunch_args: Vec<String>,
+    #[serde(default)]
+    pub uninstall_product_codes: Vec<String>,
 }
 
 /// Verified, staged update ready to execute immediately when the host app exits.
@@ -149,6 +207,25 @@ impl std::fmt::Debug for StagedUpdate {
 }
 
 impl StagedUpdate {
+    /// Updates optional relaunch arguments and conflicting MSI product codes inside the staged `plan.json`.
+    pub fn configure_plan(
+        &mut self,
+        relaunch_args: Vec<String>,
+        uninstall_product_codes: Vec<String>,
+    ) -> Result<(), String> {
+        let raw = std::fs::read_to_string(&self.plan_path).map_err(|e| format!("Couldn't read staged plan: {e}"))?;
+        let mut plan: UpdatePlan = serde_json::from_str(&raw).map_err(|e| format!("Invalid staged plan JSON: {e}"))?;
+        for code in &uninstall_product_codes {
+            if !is_valid_msi_guid(code) {
+                return Err(format!("Refused invalid MSI ProductCode GUID: {code}"));
+            }
+        }
+        plan.relaunch_args = relaunch_args;
+        plan.uninstall_product_codes = uninstall_product_codes;
+        let json = serde_json::to_vec_pretty(&plan).map_err(|e| format!("Couldn't serialize staged plan: {e}"))?;
+        atomic_write(&self.plan_path, &json).map_err(|e| format!("Couldn't update staged plan: {e}"))
+    }
+
     /// Spawns the detached post-exit helper. Call only when the host application is definitely closing.
     pub fn start_on_exit(&mut self) -> Result<(), String> {
         let prefix = env_prefix(&self.app_id);
@@ -286,6 +363,9 @@ pub fn stage_update(req: &StageRequest<'_>) -> Result<StagedUpdate, String> {
         done_path: req.paths.data.join(done_record_file(app.id)),
         error_path: req.paths.logs().join(error_record_file(app.id)),
         staging_dir: req.paths.cache.join(staging_dir_name(app.id)),
+        updating_lock_path: Some(updating_lock_path(req.paths, app.id)),
+        relaunch_args: Vec::new(),
+        uninstall_product_codes: Vec::new(),
     };
 
     let plan_path = helper_dir.join("plan.json");
@@ -297,6 +377,64 @@ pub fn stage_update(req: &StageRequest<'_>) -> Result<StagedUpdate, String> {
     let _ = std::fs::remove_file(&plan.error_path);
 
     Ok(StagedUpdate { app_id: app.id.to_owned(), helper_exe, plan_path, _parent_lock: Some(parent_lock) })
+}
+
+/// Validates and stages a user-selected local `.msi` or `.zip` package for transactional installation.
+pub fn stage_local_package(
+    app: &App,
+    target: &InstallTarget,
+    paths: &Paths,
+    local_path: &Path,
+    current_version: &str,
+) -> Result<(StagedUpdate, String), String> {
+    if !local_path.is_file() {
+        return Err(format!("Selected package does not exist: {}", local_path.display()));
+    }
+    let ext = local_path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(str::to_ascii_lowercase)
+        .unwrap_or_default();
+    let effective_kind = match ext.as_str() {
+        "msi" => {
+            if !has_ole_compound_header(local_path) {
+                return Err("Selected .msi file does not have a valid Windows Installer header.".to_owned());
+            }
+            match target.kind {
+                InstallKind::Msi { per_machine } => InstallKind::Msi { per_machine },
+                InstallKind::PortableZip | InstallKind::StandaloneZip => InstallKind::Msi { per_machine: false },
+            }
+        }
+        "zip" => {
+            if !has_zip_magic_header(local_path) {
+                return Err("Selected .zip file is not a valid ZIP archive.".to_owned());
+            }
+            match target.kind {
+                InstallKind::PortableZip => InstallKind::PortableZip,
+                _ => InstallKind::StandaloneZip,
+            }
+        }
+        _ => return Err("Only .msi and .zip installation packages are supported.".to_owned()),
+    };
+
+    let effective_target = InstallTarget { kind: effective_kind, exe: target.exe.clone(), dir: target.dir.clone() };
+    preflight_check(app, &effective_target, paths)?;
+    let sha = sha256_file(local_path).map_err(|e| format!("Couldn't hash local package: {e}"))?;
+    let label = local_path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "local-package".to_owned());
+
+    let staged = stage_update(&StageRequest {
+        app,
+        target: &effective_target,
+        paths,
+        package_path: local_path,
+        expected_sha256: &sha,
+        target_version: &label,
+        previous_version: current_version,
+    })?;
+    Ok((staged, label))
 }
 
 /// Executes the v2 post-exit update helper when launched with `--finish-update-v2 <plan.json>`.
@@ -349,6 +487,12 @@ fn run_update_helper(plan_path: &Path) -> Result<(), String> {
     }
 
     let mut log = UpdateLogger::open(&plan.log_path);
+    let updating_lock_guard = plan.updating_lock_path.as_deref().and_then(|p| {
+        if let Some(par) = p.parent() {
+            let _ = std::fs::create_dir_all(par);
+        }
+        acquire_exclusive_lock(p).ok().map(|f| (f, p.to_path_buf()))
+    });
     log.line(&format!(
         "Helper started (pid={}): updating {} {} -> {} ({:?})",
         std::process::id(),
@@ -363,6 +507,10 @@ fn run_update_helper(plan_path: &Path) -> Result<(), String> {
         let msg = format!("{} did not finish exiting within 60 seconds; update aborted safely.", plan.app_name);
         log.line(&msg);
         record_error(&plan.error_path, &msg);
+        if let Some((guard, p)) = updating_lock_guard {
+            drop(guard);
+            let _ = std::fs::remove_file(p);
+        }
         return Err(msg);
     }
     let _ = std::fs::remove_file(&plan.parent_lock_path);
@@ -372,7 +520,10 @@ fn run_update_helper(plan_path: &Path) -> Result<(), String> {
     match &install_result {
         Ok(()) => {
             log.line(&format!("Update to {} succeeded.", plan.target_version));
-            let _ = std::fs::remove_file(&plan.package_path);
+            // Only delete cached downloads inside our own cache directory; never delete a user's local package.
+            if plan.package_path.starts_with(plan.staging_dir.parent().unwrap_or(&plan.staging_dir)) {
+                let _ = std::fs::remove_file(&plan.package_path);
+            }
             let _ = std::fs::remove_dir_all(&plan.staging_dir);
             let _ = atomic_write(&plan.done_path, plan.target_version.as_bytes());
         }
@@ -382,10 +533,20 @@ fn run_update_helper(plan_path: &Path) -> Result<(), String> {
         }
     }
 
+    // Release updating barrier BEFORE relaunching so the newly launched process starts immediately.
+    if let Some((guard, p)) = updating_lock_guard {
+        drop(guard);
+        let _ = std::fs::remove_file(p);
+    }
+
     // Relaunch the new executable on success, or the intact previous executable on failure.
     if plan.target_exe.is_file() {
         log.line(&format!("Relaunching {}", plan.target_exe.display()));
-        if let Err(err) = spawn_detached(std::process::Command::new(&plan.target_exe)) {
+        let mut cmd = std::process::Command::new(&plan.target_exe);
+        for arg in &plan.relaunch_args {
+            cmd.arg(arg);
+        }
+        if let Err(err) = spawn_detached(cmd) {
             let msg = format!("Couldn't relaunch {} after update: {err}", plan.app_name);
             log.line(&msg);
             if install_result.is_ok() {
@@ -409,7 +570,16 @@ fn execute_verified_install(plan: &UpdatePlan, log: &mut UpdateLogger) -> Result
     }
     log.line("SHA-256 verified.");
 
-    wait_for_target_unlocked(&plan.target_exe, Duration::from_secs(6));
+    wait_for_target_unlocked(&plan.target_exe, Duration::from_secs(10));
+
+    #[cfg(windows)]
+    if !plan.uninstall_product_codes.is_empty() {
+        for code in &plan.uninstall_product_codes {
+            if is_valid_msi_guid(code) {
+                run_msi_uninstall(code, log)?;
+            }
+        }
+    }
 
     match plan.install_kind {
         InstallKind::PortableZip | InstallKind::StandaloneZip => {
@@ -669,6 +839,35 @@ fn run_msi_upgrade(msi_path: &Path, target_dir: &Path, per_machine: bool, log: &
     Err("Windows Installer did not complete.".to_owned())
 }
 
+#[cfg(windows)]
+fn run_msi_uninstall(product_code: &str, log: &mut UpdateLogger) -> Result<(), String> {
+    let msiexec = std::env::var_os("SystemRoot").map_or_else(|| PathBuf::from(r"C:\Windows"), PathBuf::from).join(r"System32\msiexec.exe");
+    for attempt in 1..=3_u32 {
+        log.line(&format!("Uninstalling conflicting MSI {product_code} (attempt {attempt}/3)…"));
+        let status = std::process::Command::new(&msiexec)
+            .arg("/x")
+            .arg(product_code)
+            .arg("/passive")
+            .arg("/norestart")
+            .status()
+            .map_err(|e| format!("Couldn't launch msiexec uninstall: {e}"))?;
+        match status.code() {
+            Some(0 | 1605 | 3010 | 1641) => {
+                log.line(&format!("Conflicting MSI {product_code} cleaned (exit={:?}).", status.code()));
+                return Ok(());
+            }
+            Some(1618) if attempt < 3 => {
+                std::thread::sleep(Duration::from_secs(3));
+            }
+            Some(code) => {
+                return Err(format!("Failed to uninstall conflicting MSI {product_code} (exit code {code})."));
+            }
+            None => return Err(format!("Uninstall of conflicting MSI {product_code} terminated unexpectedly.")),
+        }
+    }
+    Ok(())
+}
+
 fn acquire_exclusive_lock(path: &Path) -> Result<File, String> {
     let mut opts = OpenOptions::new();
     opts.create(true).write(true).truncate(true);
@@ -707,7 +906,14 @@ fn wait_for_target_unlocked(target_exe: &Path, timeout: Duration) {
         if !target_exe.exists() {
             return;
         }
-        if OpenOptions::new().write(true).open(target_exe).is_ok() {
+        let mut opts = OpenOptions::new();
+        opts.write(true);
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            opts.share_mode(0);
+        }
+        if opts.open(target_exe).is_ok() {
             return;
         }
         std::thread::sleep(Duration::from_millis(150));
@@ -756,6 +962,38 @@ fn record_error(path: &Path, msg: &str) {
         let _ = std::fs::create_dir_all(parent);
     }
     let _ = atomic_write(path, msg.as_bytes());
+}
+
+fn has_ole_compound_header(path: &Path) -> bool {
+    let mut magic = [0u8; 8];
+    File::open(path).and_then(|mut f| f.read_exact(&mut magic)).is_ok()
+        && magic == [0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1]
+}
+
+fn has_zip_magic_header(path: &Path) -> bool {
+    let mut magic = [0u8; 4];
+    File::open(path).and_then(|mut f| f.read_exact(&mut magic)).is_ok()
+        && matches!(magic, [0x50, 0x4B, 0x03, 0x04] | [0x50, 0x4B, 0x05, 0x06])
+}
+
+/// Validates strict `{XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX}` Windows Installer GUID format.
+#[must_use]
+pub fn is_valid_msi_guid(s: &str) -> bool {
+    let b = s.as_bytes();
+    if b.len() != 38 || b[0] != b'{' || b[37] != b'}' {
+        return false;
+    }
+    for (i, &ch) in b[1..37].iter().enumerate() {
+        let is_dash = matches!(i, 8 | 13 | 18 | 23);
+        if is_dash {
+            if ch != b'-' {
+                return false;
+            }
+        } else if !ch.is_ascii_hexdigit() {
+            return false;
+        }
+    }
+    true
 }
 
 #[cfg(windows)]
@@ -955,5 +1193,38 @@ mod tests {
         assert!(err.contains("Couldn't replace"));
         assert_eq!(std::fs::read(install_dir.join("lorecraft-cli.exe")).expect("cli restored"), b"MZ-CLI-V1");
         assert_eq!(std::fs::read(install_dir.join("lorecraft.exe")).expect("exe intact"), b"MZ-ORIGINAL-V1");
+    }
+
+    #[test]
+    fn updating_lock_barrier_waits_for_holder_and_cleans_stale_file() {
+        use std::time::Duration;
+
+        use super::{acquire_exclusive_lock, is_valid_msi_guid, wait_if_lock_held};
+
+        assert!(is_valid_msi_guid("{9F4E2B61-7D53-4E91-9A2B-41D8C3F0E7A2}"));
+        assert!(!is_valid_msi_guid("not-a-guid"));
+
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let lock_path = tmp.path().join("filecraft-updating.lock");
+
+        // Missing lock returns false immediately.
+        assert!(!wait_if_lock_held(&lock_path, Duration::from_millis(200)));
+
+        // Stale unheld lock returns false and removes stale file.
+        std::fs::write(&lock_path, b"stale").expect("write stale");
+        assert!(!wait_if_lock_held(&lock_path, Duration::from_millis(200)));
+        assert!(!lock_path.exists());
+
+        // Actively held lock blocks caller until holder releases it.
+        #[cfg(windows)]
+        {
+            let holder = acquire_exclusive_lock(&lock_path).expect("acquire");
+            let p_clone = lock_path.clone();
+            let waiter = std::thread::spawn(move || wait_if_lock_held(&p_clone, Duration::from_secs(3)));
+            std::thread::sleep(Duration::from_millis(180));
+            drop(holder);
+            let _ = std::fs::remove_file(&lock_path);
+            assert!(waiter.join().expect("join"));
+        }
     }
 }

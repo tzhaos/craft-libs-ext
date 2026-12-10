@@ -23,7 +23,8 @@ use crate::downloader::{
     ChunkedDownloader, DownloadConfig, DownloadError, DownloadPhase, DownloadRequest, DownloadStop, clean_stale_downloads, discard_partial,
 };
 use crate::installer::{
-    InstallTarget, StageRequest, StagedUpdate, StartupUpdateOutcome, detect_current_install, preflight_check, stage_update, take_startup_outcome,
+    InstallTarget, StageRequest, StagedUpdate, StartupUpdateOutcome, detect_current_install, preflight_check, stage_local_package, stage_update,
+    take_startup_outcome,
 };
 
 /// Callback invoked from background worker threads to wake the host UI loop.
@@ -223,7 +224,7 @@ impl UpdaterEngine {
         let planned_dest = Paths::for_app(&self.app).ok().and_then(|paths| {
             let platform = Platform::current()?;
             let (asset, _) = pick_asset(&release, &[self.app.id], platform, &[target.kind.package_kind()])?;
-            Some((paths.downloads().join(&asset.name), asset.size))
+            Some((versioned_download_dest(&paths, &release, &asset.name), asset.size))
         });
 
         let thread_name = format!("{}-update-download", self.app.id);
@@ -305,6 +306,41 @@ impl UpdaterEngine {
         self.poll_check_worker(&mut events);
         self.poll_download_worker(&mut events);
         events
+    }
+
+    /// Configures relaunch CLI arguments and optional conflicting MSI product codes on a staged update.
+    pub fn configure_staged_plan(
+        &mut self,
+        relaunch_args: Vec<String>,
+        uninstall_product_codes: Vec<String>,
+    ) -> Result<(), String> {
+        if let EngineState::Ready { staged: Some(staged), .. } = &mut self.state {
+            staged.configure_plan(relaunch_args, uninstall_product_codes)?;
+        }
+        Ok(())
+    }
+
+    /// Validates and stages a user-selected local `.msi` or `.zip` file into `Ready` state.
+    pub fn stage_local_file(&mut self, local_path: &std::path::Path) -> Result<String, String> {
+        let paths = Paths::for_app(&self.app)?;
+        let target = detect_current_install(&self.app).ok_or_else(|| {
+            "Current binary appears to be a development or package-manager build; set CRAFT_UPDATE_DEV=1 to test locally.".to_owned()
+        })?;
+        let (staged, label) = stage_local_package(&self.app, &target, &paths, local_path, self.current_version)?;
+        let synthetic_release = Release {
+            repo: self.app.repo.to_owned(),
+            tag: label.clone(),
+            version: None,
+            name: label.clone(),
+            notes: String::new(),
+            published_at: None,
+            prerelease: false,
+            html_url: String::new(),
+            assets: Vec::new(),
+        };
+        self.pending_events.push(UpdaterEvent::ReadyToInstall { release: synthetic_release.clone() });
+        self.state = EngineState::Ready { release: synthetic_release, staged: Some(staged) };
+        Ok(label)
     }
 
     /// Spawns any staged post-exit update helper when the application is definitely closing.
@@ -544,7 +580,7 @@ fn run_download_and_stage(
     let http = Http::new(&ua).map_err(DownloadError::Failed)?;
     let expected_sha = resolve_asset_sha256(release, &asset, &http).map_err(DownloadError::Failed)?;
 
-    let dest = paths.downloads().join(&asset.name);
+    let dest = versioned_download_dest(&paths, release, &asset.name);
     let cfg = DownloadConfig { max_threads: prefs.max_threads.clamp(1, 6), ..DownloadConfig::default() };
     let downloader = ChunkedDownloader::new(&ua, cfg);
 
@@ -583,6 +619,26 @@ fn run_download_and_stage(
         previous_version: current_version,
     })
     .map_err(DownloadError::Failed)
+}
+
+fn sanitize_version_dir(tag: &str) -> String {
+    let cleaned: String = tag
+        .trim()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') { c } else { '_' })
+        .collect();
+    if cleaned.is_empty() || cleaned == "." || cleaned == ".." {
+        "latest".to_owned()
+    } else {
+        cleaned
+    }
+}
+
+/// Computes a version-isolated download destination (`downloads/<tag>/<asset>`) so unversioned
+/// release asset filenames (e.g. `FileCraft-windows-x64.msi`) never collide across versions.
+#[must_use]
+pub fn versioned_download_dest(paths: &Paths, release: &Release, asset_name: &str) -> PathBuf {
+    paths.downloads().join(sanitize_version_dir(&release.tag)).join(asset_name)
 }
 
 fn resolve_asset_sha256(release: &Release, asset: &Asset, http: &Http) -> Result<String, String> {

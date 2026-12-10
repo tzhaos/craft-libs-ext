@@ -26,8 +26,10 @@ pub use crate::downloader::{
 };
 pub use crate::engine::{
     NotifyUi, UpdatePrefs, UpdaterEngine, UpdaterEvent, UpdaterSnapshot, build_mirrored_url, display_release_version, format_bytes, format_eta,
+    versioned_download_dest,
 };
 pub use crate::installer::{
     FINISH_UPDATE_V2_FLAG, InstallKind, InstallTarget, StageRequest, StagedUpdate, StartupUpdateOutcome, UpdatePlan, detect_current_install,
-    preflight_check, stage_update, take_startup_outcome, try_finish_self_update, try_finish_update_v2, update_log_path,
+    is_valid_msi_guid, preflight_check, stage_local_package, stage_update, take_startup_outcome, try_finish_self_update, try_finish_update_v2,
+    update_log_path, updating_lock_path, wait_if_update_in_progress,
 };

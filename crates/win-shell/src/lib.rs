@@ -14,6 +14,8 @@ use std::sync::atomic::AtomicBool;
 #[cfg(windows)]
 mod ntfs_scan;
 #[cfg(windows)]
+mod process_install;
+#[cfg(windows)]
 mod shell_menu;
 #[cfg(windows)]
 mod win;
@@ -471,6 +473,95 @@ pub fn native_scan_ntfs_mft(
 #[must_use]
 pub fn format_shell_menu_path_arg(placeholder: &str) -> String {
     format!("\"{placeholder}\\.\"")
+}
+
+/// Information about another running process whose executable occupies a target installation directory.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RunningProcessInfo {
+    pub pid: u32,
+    pub exe_path: PathBuf,
+    pub window_title: String,
+    /// `true` when the process could not be opened due to higher elevation (UIPI).
+    pub elevated_or_inaccessible: bool,
+}
+
+/// One Windows Installer (`.msi`) registration discovered in `HKCU` or `HKLM` Uninstall hives.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InstalledMsiEntry {
+    pub product_code: String,
+    pub display_name: String,
+    pub display_version: String,
+    pub install_location: Option<PathBuf>,
+    pub per_machine: bool,
+}
+
+/// Enumerates running processes matching `exe_name` residing inside `target_dir` (excluding `exclude_pid`).
+#[must_use]
+pub fn enumerate_processes_in_dir(exe_name: &str, target_dir: &Path, exclude_pid: u32) -> Vec<RunningProcessInfo> {
+    #[cfg(windows)]
+    {
+        process_install::enumerate_processes_in_dir(exe_name, target_dir, exclude_pid)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (exe_name, target_dir, exclude_pid);
+        Vec::new()
+    }
+}
+
+/// Sends a graceful `WM_CLOSE` to top-level windows belonging to `pid`.
+#[must_use]
+pub fn request_graceful_close_pid(pid: u32) -> bool {
+    #[cfg(windows)]
+    {
+        process_install::request_graceful_close_pid(pid)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = pid;
+        false
+    }
+}
+
+/// Waits up to `timeout` for all `pids` to exit, returning any PIDs still alive.
+#[must_use]
+pub fn wait_for_pids_exit(pids: &[u32], timeout: std::time::Duration) -> Vec<u32> {
+    #[cfg(windows)]
+    {
+        process_install::wait_for_pids_exit(pids, timeout)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (pids, timeout);
+        Vec::new()
+    }
+}
+
+/// Registers the running application with Windows Restart Manager for seamless external MSI updates.
+pub fn register_application_restart(args: &str) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        process_install::register_application_restart(args)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = args;
+        Ok(())
+    }
+}
+
+/// Enumerates all installed Windows Installer (`.msi`) entries for `display_name_exact` across `HKCU` and `HKLM`.
+#[must_use]
+pub fn enumerate_installed_msi_entries(display_name_exact: &str) -> Vec<InstalledMsiEntry> {
+    #[cfg(windows)]
+    {
+        process_install::enumerate_installed_msi_entries(display_name_exact)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = display_name_exact;
+        Vec::new()
+    }
 }
 
 #[cfg(test)]
