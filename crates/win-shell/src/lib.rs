@@ -15,6 +15,8 @@ use std::sync::atomic::AtomicBool;
 #[cfg(windows)]
 mod default_explorer;
 #[cfg(windows)]
+mod mft_service;
+#[cfg(windows)]
 mod ntfs_scan;
 #[cfg(windows)]
 mod process_install;
@@ -512,6 +514,105 @@ pub fn native_walk_dir_bulk_parallel(
     #[cfg(not(windows))]
     {
         let _ = (root, num_threads, cancel, on_progress);
+        Err("Unsupported on non-Windows".to_owned())
+    }
+}
+
+/// Canonical Windows Service name for FileCraft's read-only NTFS `$MFT` acceleration service.
+pub const MFT_SERVICE_NAME: &str = "FileCraftMftService";
+
+/// Live registration and run state of `FileCraftMftService` queried via read-only SCM APIs.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum MftServiceStatus {
+    /// Service is installed, points to the current executable, and is actively running.
+    Running { exe_path: PathBuf },
+    /// Service is installed and points to the current executable, but is currently stopped.
+    Stopped { exe_path: PathBuf },
+    /// Service is installed but points to an older/moved executable path.
+    PathMismatch { installed_exe: PathBuf, running: bool },
+    /// Service is not installed on this machine.
+    #[default]
+    NotInstalled,
+}
+
+impl MftServiceStatus {
+    #[must_use]
+    pub const fn is_running(&self) -> bool {
+        matches!(self, Self::Running { .. } | Self::PathMismatch { running: true, .. })
+    }
+
+    #[must_use]
+    pub const fn is_ready_for_current_exe(&self) -> bool {
+        matches!(self, Self::Running { .. })
+    }
+}
+
+/// Non-elevated `< 1 ms` read-only probe of `FileCraftMftService` via Windows SCM.
+#[must_use]
+pub fn probe_mft_service_status(current_exe: &Path) -> MftServiceStatus {
+    #[cfg(windows)]
+    {
+        mft_service::probe_mft_service_status(current_exe)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = current_exe;
+        MftServiceStatus::NotInstalled
+    }
+}
+
+/// Installs (or repairs) and starts `FileCraftMftService` (`LocalSystem`, `AUTO_START`).
+/// Requires Administrator elevation (`--install-mft-service`).
+pub fn install_and_start_mft_service(exe: &Path) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        mft_service::install_and_start_mft_service(exe)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = exe;
+        Err("Unsupported on non-Windows".to_owned())
+    }
+}
+
+/// Stops and removes `FileCraftMftService` cleanly. Requires Administrator elevation.
+pub fn uninstall_mft_service() -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        mft_service::uninstall_mft_service()
+    }
+    #[cfg(not(windows))]
+    {
+        Ok(())
+    }
+}
+
+/// Runs the Windows SCM service dispatcher loop (`filecraft.exe --mft-service`).
+pub fn run_mft_service_main() -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        mft_service::run_mft_service_main()
+    }
+    #[cfg(not(windows))]
+    {
+        Err("Unsupported on non-Windows".to_owned())
+    }
+}
+
+/// Streams a read-only raw NTFS `$MFT` scan from the running `FileCraftMftService` over Named Pipe
+/// without requiring Administrator elevation in the calling UI process.
+pub fn client_scan_ntfs_mft_via_service(
+    drive_letter: char,
+    cancel: &AtomicBool,
+    on_progress: &(dyn Fn(u64, u64) + Sync),
+) -> Result<MftScanOutput, String> {
+    #[cfg(windows)]
+    {
+        mft_service::client_scan_ntfs_mft_via_service(drive_letter, cancel, on_progress)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (drive_letter, cancel, on_progress);
         Err("Unsupported on non-Windows".to_owned())
     }
 }
