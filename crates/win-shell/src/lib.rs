@@ -37,12 +37,16 @@ mod uninstall;
 #[cfg(windows)]
 mod usb_eject;
 #[cfg(windows)]
+mod virtual_disk;
+#[cfg(windows)]
 mod win;
 
 #[cfg(windows)]
 pub use self::device_watch::{DeviceChangeEvent, DeviceChangeWatcher, decode_drive_unit_mask};
 #[cfg(windows)]
 pub use self::usb_eject::{EjectError, EjectOutcome, sanitize_volume_label};
+#[cfg(windows)]
+pub use self::virtual_disk::{detect_new_drive_root_from_masks, is_mountable_disk_image_path};
 
 /// Physical/logical volume classification reported by Win32 `GetDriveTypeW`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -419,6 +423,32 @@ pub fn native_open_disk_cleanup(root: &Path) -> Result<(), String> {
     {
         let _ = root;
         Ok(())
+    }
+}
+
+/// Mounts a Windows `.iso`, `.img`, `.vhd`, or `.vhdx` disk image via `virtdisk.dll`.
+pub fn native_mount_disk_image(image_path: &Path) -> Result<Option<PathBuf>, String> {
+    #[cfg(windows)]
+    {
+        virtual_disk::mount_disk_image(image_path)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = image_path;
+        Ok(None)
+    }
+}
+
+/// Detaches a mounted virtual disk (`.vhd`, `.vhdx`, `.iso`) backing the given drive root.
+pub fn native_detach_disk_image_by_drive(root: &Path) -> Result<bool, String> {
+    #[cfg(windows)]
+    {
+        virtual_disk::detach_disk_image_by_drive(root)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = root;
+        Ok(false)
     }
 }
 

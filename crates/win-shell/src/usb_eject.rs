@@ -343,6 +343,17 @@ pub(super) fn eject_drive_detailed(root: &Path) -> Result<EjectOutcome, EjectErr
         return eject_usb_pnp_disk(&canonical_root, ch, dev_type, disk_num);
     }
 
+    // 2.5. Virtual VHD / VHDX / ISO disks -> try virtdisk.dll DetachVirtualDisk cleanly first.
+    if matches!(
+        bus_type,
+        Some(BUS_TYPE_VIRTUAL | BUS_TYPE_FILE_BACKED_VIRTUAL)
+    ) && matches!(super::virtual_disk::detach_disk_image_by_drive(&canonical_root), Ok(true))
+    {
+        return Ok(EjectOutcome {
+            message: format!("Detached virtual disk {ch}:"),
+        });
+    }
+
     // 3. Optical / SD / Virtual ISO -> FSCTL_LOCK_VOLUME -> FSCTL_DISMOUNT_VOLUME -> IOCTL_STORAGE_EJECT_MEDIA.
     eject_volume_ioctl(&canonical_root, ch, &wide_dev)
 }
