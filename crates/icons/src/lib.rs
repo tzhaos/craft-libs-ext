@@ -786,6 +786,115 @@ pub fn paint_fitted_thumbnail(painter: &Painter, rect: Rect, texture: &TextureHa
     }
 }
 
+/// Encodes one or more square `ColorImage` bitmaps into a standard multi-size 32-bit BGRA `.ico`.
+#[must_use]
+pub fn encode_ico_from_images(images: &[ColorImage]) -> Vec<u8> {
+    let valid: Vec<&ColorImage> = images
+        .iter()
+        .filter(|img| img.size[0] == img.size[1] && (1..=256).contains(&img.size[0]))
+        .collect();
+    let count = valid.len() as u16;
+    let mut dibs: Vec<Vec<u8>> = Vec::with_capacity(valid.len());
+    for img in &valid {
+        let w = img.size[0];
+        let h = img.size[1];
+        let and_row = (w.div_ceil(32)) * 4;
+        let xor_bytes = w * h * 4;
+        let and_bytes = and_row * h;
+        let mut dib = Vec::with_capacity(40 + xor_bytes + and_bytes);
+        dib.extend_from_slice(&40_u32.to_le_bytes()); // biSize
+        dib.extend_from_slice(&(w as i32).to_le_bytes()); // biWidth
+        dib.extend_from_slice(&((h * 2) as i32).to_le_bytes()); // biHeight (XOR + AND)
+        dib.extend_from_slice(&1_u16.to_le_bytes()); // biPlanes
+        dib.extend_from_slice(&32_u16.to_le_bytes()); // biBitCount
+        dib.extend_from_slice(&0_u32.to_le_bytes()); // biCompression (BI_RGB)
+        dib.extend_from_slice(&((xor_bytes + and_bytes) as u32).to_le_bytes()); // biSizeImage
+        dib.extend_from_slice(&0_i32.to_le_bytes()); // biXPelsPerMeter
+        dib.extend_from_slice(&0_i32.to_le_bytes()); // biYPelsPerMeter
+        dib.extend_from_slice(&0_u32.to_le_bytes()); // biClrUsed
+        dib.extend_from_slice(&0_u32.to_le_bytes()); // biClrImportant
+        // Bottom-up 32-bit BGRA pixel rows
+        for y in (0..h).rev() {
+            for x in 0..w {
+                let px = img.pixels[y * w + x];
+                dib.extend_from_slice(&[px.b(), px.g(), px.r(), px.a()]);
+            }
+        }
+        // Bottom-up 1-bpp AND mask (transparent when alpha == 0)
+        for y in (0..h).rev() {
+            let mut row = vec![0_u8; and_row];
+            for x in 0..w {
+                if img.pixels[y * w + x].a() == 0 {
+                    row[x / 8] |= 1_u8 << (7 - (x % 8));
+                }
+            }
+            dib.extend_from_slice(&row);
+        }
+        dibs.push(dib);
+    }
+
+    let header_len = 6 + valid.len() * 16;
+    let total_len: usize = header_len + dibs.iter().map(Vec::len).sum::<usize>();
+    let mut out = Vec::with_capacity(total_len);
+    out.extend_from_slice(&0_u16.to_le_bytes()); // idReserved
+    out.extend_from_slice(&1_u16.to_le_bytes()); // idType (ICO)
+    out.extend_from_slice(&count.to_le_bytes()); // idCount
+
+    let mut offset = header_len as u32;
+    for (img, dib) in valid.iter().zip(dibs.iter()) {
+        let dim = if img.size[0] >= 256 { 0_u8 } else { img.size[0] as u8 };
+        out.push(dim); // bWidth
+        out.push(dim); // bHeight
+        out.push(0); // bColorCount
+        out.push(0); // bReserved
+        out.extend_from_slice(&1_u16.to_le_bytes()); // wPlanes
+        out.extend_from_slice(&32_u16.to_le_bytes()); // wBitCount
+        out.extend_from_slice(&(dib.len() as u32).to_le_bytes()); // dwBytesInRes
+        out.extend_from_slice(&offset.to_le_bytes()); // dwImageOffset
+        offset = offset.saturating_add(dib.len() as u32);
+    }
+    for dib in dibs {
+        out.extend_from_slice(&dib);
+    }
+    out
+}
+
+/// Materializes crisp multi-DPI Fluent/Material `.ico` files (`pin_group.ico`, `archive.ico`,
+/// `terminal.ico`, `disk_analyze.ico`) inside `dir` for Windows Explorer shell context menus.
+pub fn ensure_filecraft_shell_icons(dir: &Path) -> Result<(), String> {
+    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    enum IconSource {
+        Fluent(FluentColorIcon),
+        Material(FileIcon),
+    }
+    let specs: [(&str, IconSource); 4] = [
+        ("pin_group.ico", IconSource::Fluent(FluentColorIcon::Pin)),
+        ("archive.ico", IconSource::Material(FileIcon::Archive)),
+        ("terminal.ico", IconSource::Material(FileIcon::Console)),
+        ("disk_analyze.ico", IconSource::Fluent(FluentColorIcon::Database)),
+    ];
+    let sizes = [16_u32, 24, 32, 48];
+    for (file_name, src) in specs {
+        let path = dir.join(file_name);
+        if path.is_file() && std::fs::metadata(&path).is_ok_and(|m| m.len() > 256) {
+            continue;
+        }
+        let images: Vec<ColorImage> = sizes
+            .iter()
+            .filter_map(|&px| match src {
+                IconSource::Fluent(ic) => fluent::rasterize_svg_str(ic.svg_source(), px),
+                IconSource::Material(ic) => rasterize_material_svg(ic, px),
+            })
+            .collect();
+        if images.is_empty() {
+            continue;
+        }
+        let bytes = encode_ico_from_images(&images);
+        let _ = std::fs::write(&path, bytes);
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::{FileIcon, LUCIDE_FONT_BYTES, LucideIcon, file_icon_for_path, folder_icon_for_name, rasterize_material_svg};

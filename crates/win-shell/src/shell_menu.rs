@@ -9,10 +9,19 @@ use windows_sys::Win32::Foundation::ERROR_FILE_NOT_FOUND;
 use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, REG_DWORD, RegDeleteTreeW};
 
 use super::win::{RegKeyGuard, open_readonly, read_reg_sz, reg_check, to_wide_z, with_named_mutex, write_verb};
-use crate::{ShellContextMenuConfig, ShellContextMenuStatus, ShellMenuEntryState, format_shell_menu_path_arg};
+use crate::{
+    ShellContextMenuConfig, ShellContextMenuIcons, ShellContextMenuStatus, ShellMenuEntryState,
+    format_shell_menu_path_arg,
+};
 
 const MAX_EXPLORER_SUBMENU_GROUPS: usize = 15;
-const ARCHIVE_EXTS: &[&str] = &[".zip", ".7z", ".rar", ".tar", ".gz", ".zst"];
+const ARCHIVE_EXTS: &[&str] = &[".zip"];
+const LEGACY_ARCHIVE_EXTS: &[&str] = &[".7z", ".rar", ".tar", ".gz", ".zst"];
+
+pub(super) const DEFAULT_PIN_ICON: &str = r"%SystemRoot%\System32\imageres.dll,-5100";
+const DEFAULT_ARCHIVE_ICON: &str = r"%SystemRoot%\System32\imageres.dll,-174";
+const DEFAULT_TERMINAL_ICON: &str = r"%SystemRoot%\System32\imageres.dll,-5323";
+const DEFAULT_DISK_ANALYZE_ICON: &str = r"%SystemRoot%\System32\imageres.dll,-35";
 
 const OPEN_KEYS: &[(&str, &str)] = &[
     (r"Software\Classes\Directory\shell\FileCraftOpen", "%1"),
@@ -30,6 +39,12 @@ const TERMINAL_KEYS: &[(&str, &str)] = &[
     (r"Software\Classes\Directory\shell\FileCraftTerminal", "%1"),
     (r"Software\Classes\Directory\Background\shell\FileCraftTerminal", "%V"),
     (r"Software\Classes\Drive\shell\FileCraftTerminal", "%1"),
+];
+
+const DISK_ANALYZE_KEYS: &[(&str, &str)] = &[
+    (r"Software\Classes\Directory\shell\FileCraftDiskAnalyze", "%1"),
+    (r"Software\Classes\Directory\Background\shell\FileCraftDiskAnalyze", "%V"),
+    (r"Software\Classes\Drive\shell\FileCraftDiskAnalyze", "%1"),
 ];
 
 const COMPRESS_KEYS: &[(&str, &str)] = &[
@@ -101,6 +116,12 @@ pub(super) fn sync_pin_module(exe: &str, icon: &str, enabled: bool, zh: bool, gr
 }
 
 fn sync_archive_module(exe: &str, icon: &str, enabled: bool, zh: bool) -> Result<(), String> {
+    // Always remove legacy non-ZIP shell menu registrations (no external 7z CLI).
+    for ext in LEGACY_ARCHIVE_EXTS {
+        delete_hkcu_tree(&format!(
+            r"Software\Classes\SystemFileAssociations\{ext}\shell\FileCraftArchive"
+        ))?;
+    }
     if !enabled {
         for ext in ARCHIVE_EXTS {
             delete_hkcu_tree(&format!(r"Software\Classes\SystemFileAssociations\{ext}\shell\FileCraftArchive"))?;
@@ -127,21 +148,24 @@ fn sync_archive_module(exe: &str, icon: &str, enabled: bool, zh: bool) -> Result
         write_verb(&shell, "02_smart", smart_lbl, icon, &format!("\"{exe}\" --extract-smart \"%1\""))?;
         write_verb(&shell, "03_folder", folder_lbl, icon, &format!("\"{exe}\" --extract-folder \"%1\""))?;
     }
-    let (comp_lbl, zip_lbl, sz_lbl) = if zh {
-        ("使用 FileCraft 压缩", "压缩为 ZIP", "压缩为 7z")
+    let zip_direct_lbl = if zh {
+        "使用 FileCraft 压缩为 ZIP"
     } else {
-        ("Compress with FileCraft", "Compress to ZIP", "Compress to 7z")
+        "Compress to ZIP with FileCraft"
     };
     for &(key, placeholder) in COMPRESS_KEYS {
-        let arg = if key.contains("Directory") { format_shell_menu_path_arg(placeholder) } else { "\"%1\"".to_owned() };
-        let parent = RegKeyGuard::open(HKEY_CURRENT_USER, key)?;
-        parent.text("MUIVerb", comp_lbl)?;
-        parent.text("Icon", icon)?;
-        parent.text("SubCommands", "")?;
-        parent.clear_children()?;
-        let shell = RegKeyGuard::open(parent.handle(), "shell")?;
-        write_verb(&shell, "01_zip", zip_lbl, icon, &format!("\"{exe}\" --compress-zip {arg}"))?;
-        write_verb(&shell, "02_7z", sz_lbl, icon, &format!("\"{exe}\" --compress-7z {arg}"))?;
+        // Delete previous SubCommands tree cleanly so obsolete 7z sub-verbs leave zero residue.
+        delete_hkcu_tree(key)?;
+        let arg = if key.contains("Directory") {
+            format_shell_menu_path_arg(placeholder)
+        } else {
+            "\"%1\"".to_owned()
+        };
+        let root = RegKeyGuard::open(HKEY_CURRENT_USER, key)?;
+        root.text("MUIVerb", zip_direct_lbl)?;
+        root.text("Icon", icon)?;
+        RegKeyGuard::open(root.handle(), "command")?
+            .text("", &format!("\"{exe}\" --compress-zip {arg}"))?;
     }
     Ok(())
 }
@@ -164,18 +188,52 @@ fn sync_terminal_module(exe: &str, icon: &str, enabled: bool, zh: bool) -> Resul
     Ok(())
 }
 
-pub(crate) fn sync_all_shell_context_menus(
+fn sync_disk_analyze_module(exe: &str, icon: &str, enabled: bool, zh: bool) -> Result<(), String> {
+    if !enabled {
+        for &(key, _) in DISK_ANALYZE_KEYS {
+            delete_hkcu_tree(key)?;
+        }
+        return Ok(());
+    }
+    let label = if zh {
+        "用 FileCraft 分析磁盘空间"
+    } else {
+        "Analyze Disk Space with FileCraft"
+    };
+    for &(key, placeholder) in DISK_ANALYZE_KEYS {
+        let arg = format_shell_menu_path_arg(placeholder);
+        let root = RegKeyGuard::open(HKEY_CURRENT_USER, key)?;
+        root.text("MUIVerb", label)?;
+        root.text("Icon", icon)?;
+        RegKeyGuard::open(root.handle(), "command")?
+            .text("", &format!("\"{exe}\" --disk-analyze {arg}"))?;
+    }
+    Ok(())
+}
+
+pub(crate) fn sync_all_shell_context_menus_with_icons(
     exe: &Path,
     cfg: &ShellContextMenuConfig,
     groups: &[(String, String)],
+    icons: &ShellContextMenuIcons,
 ) -> Result<(), String> {
     let exe_str = validate_exe(exe)?;
-    let icon = format!("\"{exe_str}\",0");
+    let default_open = format!("\"{exe_str}\",0");
+    let open_icon = icons.open_in_filecraft.as_deref().unwrap_or(&default_open);
+    let pin_icon = icons.pin_to_group.as_deref().unwrap_or(DEFAULT_PIN_ICON);
+    let archive_icon = icons.archive_menu.as_deref().unwrap_or(DEFAULT_ARCHIVE_ICON);
+    let terminal_icon = icons.open_terminal.as_deref().unwrap_or(DEFAULT_TERMINAL_ICON);
+    let disk_icon = icons
+        .analyze_disk_space
+        .as_deref()
+        .unwrap_or(DEFAULT_DISK_ANALYZE_ICON);
+
     with_named_mutex("FileCraft.ContextMenuSync", || {
-        sync_open_module(exe_str, &icon, cfg.open_in_filecraft, cfg.lang_zh)?;
-        sync_pin_module(exe_str, &icon, cfg.pin_to_group, cfg.lang_zh, groups)?;
-        sync_archive_module(exe_str, &icon, cfg.archive_menu, cfg.lang_zh)?;
-        sync_terminal_module(exe_str, &icon, cfg.open_terminal, cfg.lang_zh)?;
+        sync_open_module(exe_str, open_icon, cfg.open_in_filecraft, cfg.lang_zh)?;
+        sync_pin_module(exe_str, pin_icon, cfg.pin_to_group, cfg.lang_zh, groups)?;
+        sync_archive_module(exe_str, archive_icon, cfg.archive_menu, cfg.lang_zh)?;
+        sync_terminal_module(exe_str, terminal_icon, cfg.open_terminal, cfg.lang_zh)?;
+        sync_disk_analyze_module(exe_str, disk_icon, cfg.analyze_disk_space, cfg.lang_zh)?;
         Ok(())
     })
 }
@@ -188,13 +246,16 @@ pub(crate) fn clear_all_shell_context_menus() -> Result<(), String> {
         for &(key, _) in PIN_KEYS {
             delete_hkcu_tree(key)?;
         }
-        for ext in ARCHIVE_EXTS {
+        for ext in ARCHIVE_EXTS.iter().chain(LEGACY_ARCHIVE_EXTS.iter()) {
             delete_hkcu_tree(&format!(r"Software\Classes\SystemFileAssociations\{ext}\shell\FileCraftArchive"))?;
         }
         for &(key, _) in COMPRESS_KEYS {
             delete_hkcu_tree(key)?;
         }
         for &(key, _) in TERMINAL_KEYS {
+            delete_hkcu_tree(key)?;
+        }
+        for &(key, _) in DISK_ANALYZE_KEYS {
             delete_hkcu_tree(key)?;
         }
         Ok(())
@@ -234,6 +295,10 @@ pub(crate) fn probe_all_shell_context_menus(exe: &Path) -> ShellContextMenuStatu
         ),
         open_terminal: probe_command_state(
             r"Software\Classes\Directory\shell\FileCraftTerminal\command",
+            &expected,
+        ),
+        analyze_disk_space: probe_command_state(
+            r"Software\Classes\Directory\shell\FileCraftDiskAnalyze\command",
             &expected,
         ),
     }

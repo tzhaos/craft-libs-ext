@@ -150,6 +150,81 @@ pub fn inspect_pair(repo_path: &str, old_file: Option<&Path>, new_file: Option<&
     FilePreview::Text { path: repo_path.to_owned(), model: compute_text_diff_with_meta(&old_text, &new_text, encoding_label, language, false) }
 }
 
+/// Builds a bounded preview directly from an in-memory file pair.
+///
+/// This is intended for callers that already own bytes (for example, a Git object diff) and
+/// must not materialize temporary files just to route the content through the preview models.
+#[must_use]
+pub fn build_file_preview(repo_path: &str, old_bytes: &[u8], new_bytes: &[u8]) -> FilePreview {
+    let old_size = (!old_bytes.is_empty()).then_some(old_bytes.len() as u64);
+    let new_size = (!new_bytes.is_empty()).then_some(new_bytes.len() as u64);
+
+    if is_image_path(repo_path) {
+        let ext = Path::new(repo_path).extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+        let old_image = (!old_bytes.is_empty()).then(|| decode_image_bytes(old_bytes, &ext, 1600, true).ok()).flatten();
+        let new_image = (!new_bytes.is_empty()).then(|| decode_image_bytes(new_bytes, &ext, 1600, true).ok()).flatten();
+        if old_image.is_some() || new_image.is_some() {
+            let format_label = new_image.as_ref().or(old_image.as_ref()).map(|image| image.format_label.clone());
+            let metadata_tags = new_image.as_ref().or(old_image.as_ref()).map(|image| image.metadata_tags.clone()).unwrap_or_default();
+            return FilePreview::Image {
+                path: repo_path.to_owned(),
+                model: build_image_diff_with_meta(old_image.map(|image| image.bitmap), new_image.map(|image| image.bitmap), format_label, metadata_tags),
+            };
+        }
+    }
+
+    if let Some(kind) = DocumentKind::from_path(repo_path)
+        && old_bytes.len().max(new_bytes.len()) as u64 <= MAX_DOCUMENT_PREVIEW_BYTES
+    {
+        let target = if new_bytes.is_empty() { old_bytes } else { new_bytes };
+        if let Ok((content, plain_text)) = parse_document_bytes(kind, target) {
+            let old_plain = parse_document_bytes(kind, old_bytes).ok().map(|(_, text)| text).unwrap_or_default();
+            let text_diff = if old_plain == plain_text && old_bytes == new_bytes {
+                None
+            } else {
+                Some(compute_text_diff_with_meta(&old_plain, &plain_text, "UTF-8", "文档文本".to_owned(), false))
+            };
+            return FilePreview::Document {
+                path: repo_path.to_owned(),
+                model: DocumentModel {
+                    kind,
+                    format_badge: DocumentKind::badge_for_path(repo_path),
+                    old_size,
+                    new_size,
+                    encoding_label: "UTF-8",
+                    content,
+                    plain_text,
+                    text_diff,
+                    word_visual_diff: None,
+                    pptx_visual_diff: None,
+                    sheet_visual_diff: None,
+                },
+            };
+        }
+    }
+
+    let max_size = old_bytes.len().max(new_bytes.len());
+    if max_size > MAX_TEXT_DIFF_BYTES || looks_binary(old_bytes) || looks_binary(new_bytes) {
+        let ext = Path::new(repo_path).extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+        let sample = if new_bytes.is_empty() { old_bytes } else { new_bytes };
+        let asset_kind = classify_binary_asset(&ext, sample);
+        let magic_hex = sample.iter().take(16).map(|byte| format!("{byte:02X}")).collect::<Vec<_>>().join(" ");
+        return FilePreview::Binary { path: repo_path.to_owned(), extension: ext, old_size, new_size, magic_hex, asset_kind };
+    }
+
+    let (old_text, old_encoding) = decode_text_bytes(old_bytes);
+    let (new_text, new_encoding) = decode_text_bytes(new_bytes);
+    let encoding = if new_bytes.is_empty() { old_encoding } else { new_encoding };
+    if is_tabular_path(repo_path) {
+        let is_tsv = Path::new(repo_path).extension().and_then(|ext| ext.to_str()).is_some_and(|ext| ext.eq_ignore_ascii_case("tsv"));
+        return FilePreview::Csv { path: repo_path.to_owned(), model: compute_csv_diff(&old_text, &new_text, is_tsv) };
+    }
+    FilePreview::Text {
+        path: repo_path.to_owned(),
+        model: compute_text_diff_with_meta(&old_text, &new_text, encoding.label(), craft_syntax::fast_syntax_name_for_path(repo_path), false),
+    }
+}
+
 fn build_binary_preview(repo_path: &str, old_size: Option<u64>, new_size: Option<u64>, sample_file: Option<&Path>) -> FilePreview {
     let ext = Path::new(repo_path).extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
     let sample_bytes = sample_file

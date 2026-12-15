@@ -407,32 +407,32 @@ impl FluentDuotoneIcon {
     const fn layer_svgs(self) -> (&'static str, &'static str) {
         match self {
             Self::NewCircle => (
-                r##"<svg width="20" height="20" viewBox="0 0 20 20" xmlns="http://www.w3.org/2000/svg"><circle cx="10" cy="10" r="7.4" fill="none" stroke="#FFFFFF" stroke-width="1.35"/></svg>"##,
-                r##"<svg width="20" height="20" viewBox="0 0 20 20" xmlns="http://www.w3.org/2000/svg"><path d="M10 6.2v7.6M6.2 10h7.6" fill="none" stroke="#FFFFFF" stroke-width="1.5" stroke-linecap="round"/></svg>"##,
+                r##"<svg width="20" height="20" viewBox="0 0 20 20" xmlns="http://www.w3.org/2000/svg"><circle cx="10" cy="10" r="7.5" fill="none" stroke="#FFFFFF" stroke-width="1.35"/></svg>"##,
+                r##"<svg width="20" height="20" viewBox="0 0 20 20" xmlns="http://www.w3.org/2000/svg"><path d="M10 6.3v7.4M6.3 10h7.4" fill="none" stroke="#FFFFFF" stroke-width="1.35" stroke-linecap="round"/></svg>"##,
             ),
             Self::Cut => (
-                r##"<svg width="20" height="20" viewBox="0 0 20 20" xmlns="http://www.w3.org/2000/svg"><path d="M6.3 3.2L12.7 12.6M13.7 3.2L7.3 12.6" fill="none" stroke="#FFFFFF" stroke-width="1.35" stroke-linecap="round"/></svg>"##,
-                r##"<svg width="20" height="20" viewBox="0 0 20 20" xmlns="http://www.w3.org/2000/svg"><circle cx="6.2" cy="14.8" r="2.2" fill="none" stroke="#FFFFFF" stroke-width="1.4"/><circle cx="13.8" cy="14.8" r="2.2" fill="none" stroke="#FFFFFF" stroke-width="1.4"/></svg>"##,
+                r##"<svg width="20" height="20" viewBox="0 0 20 20" xmlns="http://www.w3.org/2000/svg"><path d="M6.4 3.3L12.6 12.6M13.6 3.3L7.4 12.6" fill="none" stroke="#FFFFFF" stroke-width="1.35" stroke-linecap="round"/></svg>"##,
+                r##"<svg width="20" height="20" viewBox="0 0 20 20" xmlns="http://www.w3.org/2000/svg"><circle cx="6.2" cy="14.9" r="2.1" fill="none" stroke="#FFFFFF" stroke-width="1.35"/><circle cx="13.8" cy="14.9" r="2.1" fill="none" stroke="#FFFFFF" stroke-width="1.35"/></svg>"##,
             ),
             Self::Copy => (
-                r##"<svg width="20" height="20" viewBox="0 0 20 20" xmlns="http://www.w3.org/2000/svg"><path d="M7.2 15.2H5.6A1.6 1.6 0 0 1 4 13.6V5.6A1.6 1.6 0 0 1 5.6 4h5.8A1.6 1.6 0 0 1 13 5.6v.8" fill="none" stroke="#FFFFFF" stroke-width="1.35" stroke-linecap="round"/></svg>"##,
-                r##"<svg width="20" height="20" viewBox="0 0 20 20" xmlns="http://www.w3.org/2000/svg"><rect x="7.8" y="6.6" width="8.2" height="10.4" rx="1.6" fill="none" stroke="#FFFFFF" stroke-width="1.4"/></svg>"##,
+                r##"<svg width="20" height="20" viewBox="0 0 20 20" xmlns="http://www.w3.org/2000/svg"><path d="M7.2 15.0H5.5A1.6 1.6 0 0 1 3.9 13.4V5.2A1.6 1.6 0 0 1 5.5 3.6h5.8A1.6 1.6 0 0 1 12.9 5.2v1.1" fill="none" stroke="#FFFFFF" stroke-width="1.35" stroke-linecap="round"/></svg>"##,
+                r##"<svg width="20" height="20" viewBox="0 0 20 20" xmlns="http://www.w3.org/2000/svg"><rect x="7.6" y="6.4" width="8.5" height="10.4" rx="1.6" fill="none" stroke="#FFFFFF" stroke-width="1.35"/></svg>"##,
             ),
             Self::Paste => (
-                r##"<svg width="20" height="20" viewBox="0 0 20 20" xmlns="http://www.w3.org/2000/svg"><path d="M7.6 3.5h4.8c.55 0 1 .45 1 1V5.6H6.6V4.5c0-.55.45-1 1-1z" fill="none" stroke="#FFFFFF" stroke-width="1.25"/><path d="M8.6 16.4H5.2A1.6 1.6 0 0 1 3.6 14.8V6.2A1.6 1.6 0 0 1 5.2 4.6h1.3M13.5 4.6h1.3a1.6 1.6 0 0 1 1.6 1.6v1.4" fill="none" stroke="#FFFFFF" stroke-width="1.35" stroke-linecap="round"/></svg>"##,
-                r##"<svg width="20" height="20" viewBox="0 0 20 20" xmlns="http://www.w3.org/2000/svg"><rect x="9.1" y="8.2" width="7.5" height="9.2" rx="1.5" fill="none" stroke="#FFFFFF" stroke-width="1.4"/></svg>"##,
+                r##"<svg width="20" height="20" viewBox="0 0 20 20" xmlns="http://www.w3.org/2000/svg"><path d="M7.5 3.3h5.0c.55 0 1 .45 1 1v1.2h-7.0V4.3c0-.55.45-1 1-1z" fill="none" stroke="#FFFFFF" stroke-width="1.35" stroke-linejoin="round"/><path d="M8.5 16.2H5.2A1.6 1.6 0 0 1 3.6 14.6V6.2A1.6 1.6 0 0 1 5.2 4.6h1.3M13.5 4.6h1.3a1.6 1.6 0 0 1 1.6 1.6v1.8" fill="none" stroke="#FFFFFF" stroke-width="1.35" stroke-linecap="round"/></svg>"##,
+                r##"<svg width="20" height="20" viewBox="0 0 20 20" xmlns="http://www.w3.org/2000/svg"><rect x="9.0" y="8.1" width="7.6" height="9.2" rx="1.5" fill="none" stroke="#FFFFFF" stroke-width="1.35"/></svg>"##,
             ),
             Self::Rename => (
-                r##"<svg width="20" height="20" viewBox="0 0 20 20" xmlns="http://www.w3.org/2000/svg"><path d="M10.8 5.2H4.8A1.8 1.8 0 0 0 3 7v6a1.8 1.8 0 0 0 1.8 1.8h6M15.4 5.2h.4A1.8 1.8 0 0 1 17.6 7v6a1.8 1.8 0 0 1-1.8 1.8h-.4" fill="none" stroke="#FFFFFF" stroke-width="1.35" stroke-linecap="round"/></svg>"##,
-                r##"<svg width="20" height="20" viewBox="0 0 20 20" xmlns="http://www.w3.org/2000/svg"><path d="M6.1 12.6L8.0 7.4L9.9 12.6M6.7 11.1h2.6" fill="none" stroke="#FFFFFF" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/><path d="M13.2 3.2v13.6M11.6 3.2h3.2M11.6 16.8h3.2" fill="none" stroke="#FFFFFF" stroke-width="1.4" stroke-linecap="round"/></svg>"##,
+                r##"<svg width="20" height="20" viewBox="0 0 20 20" xmlns="http://www.w3.org/2000/svg"><path d="M10.7 5.3H4.6A1.7 1.7 0 0 0 2.9 7.0v6.0a1.7 1.7 0 0 0 1.7 1.7h6.1M15.4 5.3h.4a1.7 1.7 0 0 1 1.7 1.7v6.0a1.7 1.7 0 0 1-1.7 1.7h-.4" fill="none" stroke="#FFFFFF" stroke-width="1.35" stroke-linecap="round"/></svg>"##,
+                r##"<svg width="20" height="20" viewBox="0 0 20 20" xmlns="http://www.w3.org/2000/svg"><path d="M6.0 12.5L7.9 7.5L9.8 12.5M6.6 11.0h2.6" fill="none" stroke="#FFFFFF" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/><path d="M13.2 3.1v13.8M11.6 3.1h3.2M11.6 16.9h3.2" fill="none" stroke="#FFFFFF" stroke-width="1.35" stroke-linecap="round"/></svg>"##,
             ),
             Self::Delete => (
-                r##"<svg width="20" height="20" viewBox="0 0 20 20" xmlns="http://www.w3.org/2000/svg"><path d="M5.4 6.2h9.2l-.75 9.3a1.65 1.65 0 0 1-1.65 1.5H7.8a1.65 1.65 0 0 1-1.65-1.5L5.4 6.2z" fill="none" stroke="#FFFFFF" stroke-width="1.35" stroke-linejoin="round"/></svg>"##,
-                r##"<svg width="20" height="20" viewBox="0 0 20 20" xmlns="http://www.w3.org/2000/svg"><path d="M3.6 5.6h12.8M7.8 5.6V4.1a1.0 1.0 0 0 1 1.0-1.0h2.4a1.0 1.0 0 0 1 1.0 1.0v1.5M8.3 9.2v4.6M11.7 9.2v4.6" fill="none" stroke="#FFFFFF" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>"##,
+                r##"<svg width="20" height="20" viewBox="0 0 20 20" xmlns="http://www.w3.org/2000/svg"><path d="M5.3 6.1h9.4l-.75 9.3a1.65 1.65 0 0 1-1.65 1.5H7.7a1.65 1.65 0 0 1-1.65-1.5L5.3 6.1z" fill="none" stroke="#FFFFFF" stroke-width="1.35" stroke-linejoin="round"/></svg>"##,
+                r##"<svg width="20" height="20" viewBox="0 0 20 20" xmlns="http://www.w3.org/2000/svg"><path d="M3.6 5.6h12.8M7.8 5.6V4.1a1.0 1.0 0 0 1 1.0-1.0h2.4a1.0 1.0 0 0 1 1.0 1.0v1.5M8.3 9.1v4.6M11.7 9.1v4.6" fill="none" stroke="#FFFFFF" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/></svg>"##,
             ),
             Self::Sort => (
-                r##"<svg width="20" height="20" viewBox="0 0 20 20" xmlns="http://www.w3.org/2000/svg"><path d="M6.6 15.8V4.4M3.6 7.4L6.6 4.2L9.6 7.4" fill="none" stroke="#FFFFFF" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>"##,
-                r##"<svg width="20" height="20" viewBox="0 0 20 20" xmlns="http://www.w3.org/2000/svg"><path d="M13.4 4.2v11.4M10.4 12.6l3.0 3.2l3.0-3.2" fill="none" stroke="#FFFFFF" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round"/></svg>"##,
+                r##"<svg width="20" height="20" viewBox="0 0 20 20" xmlns="http://www.w3.org/2000/svg"><path d="M6.6 15.8V4.4M3.7 7.3L6.6 4.2L9.5 7.3" fill="none" stroke="#FFFFFF" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/></svg>"##,
+                r##"<svg width="20" height="20" viewBox="0 0 20 20" xmlns="http://www.w3.org/2000/svg"><path d="M13.4 4.2v11.4M10.5 12.7l2.9 3.1l2.9-3.1" fill="none" stroke="#FFFFFF" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/></svg>"##,
             ),
             Self::Terminal => (
                 r##"<svg width="20" height="20" viewBox="0 0 20 20" xmlns="http://www.w3.org/2000/svg"><rect x="2.6" y="3.8" width="14.8" height="12.4" rx="2.2" fill="none" stroke="#FFFFFF" stroke-width="1.35"/></svg>"##,

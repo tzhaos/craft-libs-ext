@@ -17,11 +17,17 @@ mod default_explorer;
 #[cfg(windows)]
 mod mft_service;
 #[cfg(windows)]
+mod native_context_menu;
+#[cfg(windows)]
 mod ntfs_scan;
+#[cfg(windows)]
+mod portable_shell;
 #[cfg(windows)]
 mod process_install;
 #[cfg(windows)]
 mod shell_menu;
+#[cfg(windows)]
+mod sys_monitor;
 #[cfg(windows)]
 mod tray_daemon;
 #[cfg(windows)]
@@ -63,7 +69,21 @@ pub struct ShellContextMenuConfig {
     pub pin_to_group: bool,
     pub archive_menu: bool,
     pub open_terminal: bool,
+    pub analyze_disk_space: bool,
     pub lang_zh: bool,
+}
+
+/// Optional per-module icon specifiers (`path.ico` or `dll,index`) for Explorer shell context menus.
+///
+/// Any `None` field falls back to a distinct module-appropriate Windows system icon (only
+/// `open_in_filecraft` uses FileCraft's main executable icon).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ShellContextMenuIcons {
+    pub open_in_filecraft: Option<String>,
+    pub pin_to_group: Option<String>,
+    pub archive_menu: Option<String>,
+    pub open_terminal: Option<String>,
+    pub analyze_disk_space: Option<String>,
 }
 
 /// Live registration status for a single FileCraft Windows Explorer context menu module.
@@ -87,13 +107,14 @@ impl ShellMenuEntryState {
     }
 }
 
-/// Aggregate registration status across all 4 FileCraft Windows Explorer context menu modules.
+/// Aggregate registration status across all 5 FileCraft Windows Explorer context menu modules.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ShellContextMenuStatus {
     pub open_in_filecraft: ShellMenuEntryState,
     pub pin_to_group: ShellMenuEntryState,
     pub archive_menu: ShellMenuEntryState,
     pub open_terminal: ShellMenuEntryState,
+    pub analyze_disk_space: ShellMenuEntryState,
 }
 
 impl ShellContextMenuStatus {
@@ -103,6 +124,7 @@ impl ShellContextMenuStatus {
             + self.pin_to_group.is_present() as usize
             + self.archive_menu.is_present() as usize
             + self.open_terminal.is_present() as usize
+            + self.analyze_disk_space.is_present() as usize
     }
 
     #[must_use]
@@ -111,6 +133,108 @@ impl ShellContextMenuStatus {
             || self.pin_to_group.is_stale()
             || self.archive_menu.is_stale()
             || self.open_terminal.is_stale()
+            || self.analyze_disk_space.is_stale()
+    }
+}
+
+/// Current FileCraft view/sort/group/clipboard/undo state passed into native Win32 background menus.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct NativeFolderMenuContext {
+    pub lang_zh: bool,
+    /// `0=ExtraLargeIcons, 1=LargeIcons, 2=MediumIcons, 3=SmallIcons, 4=List, 5=Details, 6=Tiles, 7=Columns`.
+    pub view_mode_idx: u8,
+    /// `0=Name, 1=Modified, 2=Kind, 3=Size`.
+    pub sort_col: u8,
+    pub sort_asc: bool,
+    /// `0=None, 1=Name, 2=Modified, 3=Kind, 4=Size`.
+    pub group_by: u8,
+    pub show_extensions: bool,
+    pub show_hidden: bool,
+    pub compact_view: bool,
+    pub can_paste: bool,
+    pub undo_label: Option<String>,
+    pub redo_label: Option<String>,
+}
+
+/// FileCraft-handled command chosen from an injected item inside the native Win32 context menu.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NativeMenuFcCommand {
+    Refresh,
+    Paste,
+    Undo,
+    Redo,
+    SetViewMode(u8),
+    SetSortCol(u8),
+    SetSortAsc(bool),
+    SetGroupBy(u8),
+    ToggleExtensions,
+    ToggleHidden,
+    ToggleCompact,
+    OpenSystemProperties,
+}
+
+/// Target object(s) for invoking the native Windows Shell `IContextMenu` popup.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NativeContextMenuTarget {
+    /// One or more filesystem items (file, folder, drive, or multi-select sharing a parent folder).
+    Items(Vec<PathBuf>),
+    /// Empty background inside a local directory (with FileCraft view/sort/group/paste/undo items injected).
+    FolderBackground {
+        dir: PathBuf,
+        ctx: NativeFolderMenuContext,
+    },
+    /// Empty background inside This PC.
+    ThisPcBackground {
+        ctx: NativeFolderMenuContext,
+    },
+}
+
+/// Outcome of displaying and executing an authentic Windows Shell native context menu.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NativeContextMenuOutcome {
+    /// User closed the menu without choosing an item.
+    Dismissed,
+    /// User invoked a Shell / third-party extension command (caller should refresh folder state).
+    InvokedCommand,
+    /// User chose default `open`/`explore` on a local directory — caller should navigate in-app.
+    InterceptedOpen(PathBuf),
+    /// User chose a FileCraft-integrated command (View/Sort/Group/Refresh/Paste/Undo/Properties).
+    FcCommand(NativeMenuFcCommand),
+    /// Native Shell binding or invocation failed.
+    Error(String),
+}
+
+/// Detects whether Windows is configured to use the classic full context menu
+/// (Windows 10 or Windows 11 with the `{86ca1aa0-34aa-4e8b-a509-50c905bae2a2}` override).
+#[must_use]
+pub fn native_detect_windows_classic_context_menu() -> bool {
+    #[cfg(windows)]
+    {
+        native_context_menu::detect_windows_classic_context_menu()
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
+/// Displays the authentic Windows Shell `IContextMenu3` popup for files, folders, drives, or
+/// folder background at `screen_pos` (or the current mouse cursor when `None`).
+#[must_use]
+pub fn native_show_context_menu(
+    owner_hwnd: usize,
+    screen_pos: Option<(i32, i32)>,
+    target: &NativeContextMenuTarget,
+    extended_verbs: bool,
+) -> NativeContextMenuOutcome {
+    #[cfg(windows)]
+    {
+        native_context_menu::show_native_context_menu(owner_hwnd, screen_pos, target, extended_verbs)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (owner_hwnd, screen_pos, target, extended_verbs);
+        NativeContextMenuOutcome::Error("Native Windows context menu requires Windows".to_owned())
     }
 }
 
@@ -206,19 +330,34 @@ pub fn native_eject_drive(root: &Path) -> Result<(), String> {
     }
 }
 
-/// Synchronizes all 4 configurable per-user Windows Explorer (`HKCU\Software\Classes`) context menu modules.
+/// Synchronizes all 5 configurable per-user Windows Explorer (`HKCU\Software\Classes`) context menu modules.
 pub fn sync_windows_shell_context_menus(
     exe: &Path,
     cfg: &ShellContextMenuConfig,
     groups: &[(String, String)],
 ) -> Result<(), String> {
+    sync_windows_shell_context_menus_with_icons(
+        exe,
+        cfg,
+        groups,
+        &ShellContextMenuIcons::default(),
+    )
+}
+
+/// Synchronizes all 5 per-user Windows Explorer context menu modules with custom per-module icons.
+pub fn sync_windows_shell_context_menus_with_icons(
+    exe: &Path,
+    cfg: &ShellContextMenuConfig,
+    groups: &[(String, String)],
+    icons: &ShellContextMenuIcons,
+) -> Result<(), String> {
     #[cfg(windows)]
     {
-        shell_menu::sync_all_shell_context_menus(exe, cfg, groups)
+        shell_menu::sync_all_shell_context_menus_with_icons(exe, cfg, groups, icons)
     }
     #[cfg(not(windows))]
     {
-        let _ = (exe, cfg, groups);
+        let _ = (exe, cfg, groups, icons);
         Ok(())
     }
 }
@@ -1224,6 +1363,230 @@ pub fn run_tray_daemon(
     {
         let _ = (config, handler);
         Ok(())
+    }
+}
+
+/// Cumulative OS CPU time ticks (100-nanosecond intervals) from `GetSystemTimes`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct NativeCpuTimes {
+    pub idle_100ns: u64,
+    pub kernel_100ns: u64,
+    pub user_100ns: u64,
+}
+
+/// Physical & page-file memory metrics from `GlobalMemoryStatusEx`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct NativeMemoryStatus {
+    pub total_phys_bytes: u64,
+    pub avail_phys_bytes: u64,
+    pub total_page_file_bytes: u64,
+    pub avail_page_file_bytes: u64,
+    pub memory_load_pct: u32,
+}
+
+/// Raw read-only Windows process sample with minimal-privilege access tracking.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct NativeProcessRaw {
+    pub pid: u32,
+    pub parent_pid: u32,
+    pub thread_count: u32,
+    pub image_name: String,
+    pub creation_time_100ns: u64,
+    pub cpu_time_100ns: Option<u64>,
+    pub working_set_bytes: Option<u64>,
+    pub private_bytes: Option<u64>,
+    pub io_read_bytes: Option<u64>,
+    pub io_write_bytes: Option<u64>,
+    pub exe_path: Option<PathBuf>,
+    pub access_denied: bool,
+}
+
+/// Static + uptime OS/hardware summary collected via read-only Windows APIs.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct NativeSystemInfo {
+    pub computer_name: String,
+    pub os_display_name: String,
+    pub os_build: String,
+    pub architecture: String,
+    pub logical_cores: u32,
+    pub total_memory_bytes: u64,
+    pub uptime_secs: u64,
+}
+
+/// Strictly read-only cumulative OS CPU time sample.
+pub fn native_sample_system_times() -> Result<NativeCpuTimes, String> {
+    #[cfg(windows)]
+    {
+        sys_monitor::sample_system_times()
+    }
+    #[cfg(not(windows))]
+    {
+        Err("Unsupported on non-Windows".to_owned())
+    }
+}
+
+/// Strictly read-only physical memory status sample.
+pub fn native_sample_memory_status() -> Result<NativeMemoryStatus, String> {
+    #[cfg(windows)]
+    {
+        sys_monitor::sample_memory_status()
+    }
+    #[cfg(not(windows))]
+    {
+        Err("Unsupported on non-Windows".to_owned())
+    }
+}
+
+/// Strictly read-only minimal-privilege process snapshot.
+#[must_use]
+pub fn native_sample_processes() -> Vec<NativeProcessRaw> {
+    #[cfg(windows)]
+    {
+        sys_monitor::sample_processes()
+    }
+    #[cfg(not(windows))]
+    {
+        Vec::new()
+    }
+}
+
+/// Strictly read-only OS & hardware summary snapshot.
+#[must_use]
+pub fn native_sample_system_info() -> NativeSystemInfo {
+    #[cfg(windows)]
+    {
+        sys_monitor::sample_system_info()
+    }
+    #[cfg(not(windows))]
+    {
+        NativeSystemInfo::default()
+    }
+}
+
+/// Registration payload for a FileCraft-managed portable application under
+/// `HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\FileCraft.Portable.<app_id>`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PortableUninstallRegistration {
+    pub app_id: String,
+    pub display_name: String,
+    pub display_version: String,
+    pub publisher: String,
+    pub install_location: PathBuf,
+    pub display_icon_exe: PathBuf,
+    pub install_date_yyyymmdd: String,
+    pub estimated_size_kb: u32,
+    pub filecraft_exe: PathBuf,
+}
+
+/// Creates a standard Windows `.lnk` Shell Link using COM `IShellLinkW` + `IPersistFile`.
+pub fn native_create_shortcut_lnk(
+    lnk_path: &Path,
+    target_exe: &Path,
+    working_dir: &Path,
+    icon_path: Option<&Path>,
+    description: &str,
+) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        portable_shell::create_shortcut_lnk(lnk_path, target_exe, working_dir, icon_path, description)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (lnk_path, target_exe, working_dir, icon_path, description);
+        Err("Unsupported on non-Windows".to_owned())
+    }
+}
+
+/// Returns `%AppData%\Microsoft\Windows\Start Menu\Programs`.
+#[must_use]
+pub fn native_start_menu_programs_dir() -> Option<PathBuf> {
+    #[cfg(windows)]
+    {
+        portable_shell::start_menu_programs_dir()
+    }
+    #[cfg(not(windows))]
+    {
+        None
+    }
+}
+
+/// Returns the user's Desktop folder (`FOLDERID_Desktop`).
+#[must_use]
+pub fn native_desktop_dir() -> Option<PathBuf> {
+    #[cfg(windows)]
+    {
+        portable_shell::desktop_dir()
+    }
+    #[cfg(not(windows))]
+    {
+        None
+    }
+}
+
+/// Returns `%LocalAppData%\Programs` (`FOLDERID_UserProgramFiles`).
+#[must_use]
+pub fn native_local_programs_dir() -> Option<PathBuf> {
+    #[cfg(windows)]
+    {
+        portable_shell::local_programs_dir()
+    }
+    #[cfg(not(windows))]
+    {
+        None
+    }
+}
+
+/// Registers a FileCraft-managed portable application under HKCU Uninstall.
+pub fn native_register_portable_uninstall(entry: &PortableUninstallRegistration) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        portable_shell::register_portable_uninstall(entry)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = entry;
+        Err("Unsupported on non-Windows".to_owned())
+    }
+}
+
+/// Removes `HKCU\...\Uninstall\FileCraft.Portable.<app_id>` cleanly.
+pub fn native_unregister_portable_uninstall(app_id: &str) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        portable_shell::unregister_portable_uninstall(app_id)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = app_id;
+        Err("Unsupported on non-Windows".to_owned())
+    }
+}
+
+/// Adds `dir` to `HKCU\Environment\Path` (`REG_EXPAND_SZ`) with case-insensitive deduplication
+/// and broadcasts `WM_SETTINGCHANGE`. Returns `Ok(true)` if modified.
+pub fn native_add_user_path_entry(dir: &Path) -> Result<bool, String> {
+    #[cfg(windows)]
+    {
+        portable_shell::add_user_path_entry(dir)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = dir;
+        Err("Unsupported on non-Windows".to_owned())
+    }
+}
+
+/// Removes `dir` from `HKCU\Environment\Path` (`REG_EXPAND_SZ`) and broadcasts `WM_SETTINGCHANGE`.
+/// Returns `Ok(true)` if removed.
+pub fn native_remove_user_path_entry(dir: &Path) -> Result<bool, String> {
+    #[cfg(windows)]
+    {
+        portable_shell::remove_user_path_entry(dir)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = dir;
+        Err("Unsupported on non-Windows".to_owned())
     }
 }
 

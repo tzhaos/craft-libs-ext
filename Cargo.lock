@@ -1252,6 +1252,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "craft-plugin-sdk"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "toml",
+ "web-time",
+]
+
+[[package]]
 name = "craft-pptx"
 version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=b35f1f64f39dd05f98aba784dae7ea4dc79d9277#b35f1f64f39dd05f98aba784dae7ea4dc79d9277"
@@ -1701,6 +1713,9 @@ dependencies = [
 name = "craft-win-shell"
 version = "0.1.0"
 dependencies = [
+ "crossbeam-deque",
+ "parking_lot",
+ "rustc-hash",
  "windows-sys 0.61.2",
 ]
 

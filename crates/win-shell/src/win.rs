@@ -483,9 +483,8 @@ pub(super) fn sync_context_menu_groups(exe: &Path, groups: &[(String, String)]) 
     if exe_str.contains(['"', '\0']) {
         return Err("Invalid FileCraft executable path".to_owned());
     }
-    let icon = format!("\"{exe_str}\",0");
     with_named_mutex("FileCraft.ContextMenuSync", || {
-        super::shell_menu::sync_pin_module(exe_str, &icon, true, true, groups)
+        super::shell_menu::sync_pin_module(exe_str, super::shell_menu::DEFAULT_PIN_ICON, true, true, groups)
     })
 }
 

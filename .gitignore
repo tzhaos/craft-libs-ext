@@ -1,4 +1,5 @@
 /target/
+/.codex-runs/
 *.pdb
 *.log
 *.swp
