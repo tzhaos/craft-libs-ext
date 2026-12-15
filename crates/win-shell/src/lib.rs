@@ -1388,6 +1388,12 @@ pub struct TrayDaemonConfig {
     pub intercept_show_in_folder: bool,
     pub autostart_enabled: bool,
     pub lang_zh: bool,
+    pub clash_enabled: bool,
+    pub clash_running: bool,
+    /// `0 = Rule`, `1 = Global`, `2 = Direct`.
+    pub clash_mode: u8,
+    pub clash_system_proxy: bool,
+    pub clash_tun: bool,
 }
 
 impl Default for TrayDaemonConfig {
@@ -1398,6 +1404,11 @@ impl Default for TrayDaemonConfig {
             intercept_show_in_folder: false,
             autostart_enabled: false,
             lang_zh: true,
+            clash_enabled: true,
+            clash_running: false,
+            clash_mode: 0,
+            clash_system_proxy: false,
+            clash_tun: false,
         }
     }
 }
@@ -1415,6 +1426,10 @@ pub struct TrayDaemonStatus {
 pub enum TrayDaemonEvent {
     OpenMainWindow,
     OpenIntegrationSettings,
+    OpenClashWindow,
+    SetClashMode(u8),
+    ToggleClashSystemProxy,
+    ToggleClashTun,
     ClipboardChanged,
     QuickPasteHotkey { target_hwnd: usize },
     ToggleClipboardPause { paused: bool },
@@ -1982,5 +1997,17 @@ mod tests {
         st.drive_handler = super::ShellMenuEntryState::StalePath("old.exe".to_owned());
         assert!(st.any_stale());
         assert!(!st.is_complete());
+    }
+
+    #[test]
+    fn tray_daemon_config_defaults_include_clash_quick_switch_fields() {
+        let cfg = super::TrayDaemonConfig::default();
+        assert!(cfg.clipboard_enabled);
+        assert!(!cfg.clipboard_paused);
+        assert!(cfg.clash_enabled);
+        assert!(!cfg.clash_running);
+        assert_eq!(cfg.clash_mode, 0);
+        assert!(!cfg.clash_system_proxy);
+        assert!(!cfg.clash_tun);
     }
 }

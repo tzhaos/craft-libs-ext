@@ -40,7 +40,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyIcon, DestroyMenu,
     DestroyWindow, DispatchMessageW, FindWindowW, GetClassNameW, GetCursorPos,
     GetForegroundWindow, GetMessageW, GetWindowThreadProcessId, HICON, IDI_APPLICATION,
-    IsWindow, KillTimer, LoadIconW, MF_CHECKED, MF_DEFAULT, MF_SEPARATOR, MF_STRING,
+    IsWindow, KillTimer, LoadIconW, MF_CHECKED, MF_DEFAULT, MF_POPUP, MF_SEPARATOR, MF_STRING,
     MF_UNCHECKED, MSG, PostMessageW, PostQuitMessage, RegisterClassW, SetForegroundWindow,
     SetMenuDefaultItem, SetTimer, TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_RETURNCMD, TPM_RIGHTBUTTON,
     TrackPopupMenuEx, TranslateMessage, WM_APP, WM_CLIPBOARDUPDATE, WM_CLOSE, WM_CONTEXTMENU,
@@ -77,6 +77,12 @@ const MENU_TOGGLE_INTERCEPT: u32 = 1004;
 const MENU_TOGGLE_AUTOSTART: u32 = 1005;
 const MENU_OPEN_SETTINGS: u32 = 1006;
 const MENU_EXIT_DAEMON: u32 = 1007;
+const MENU_OPEN_CLASH: u32 = 1010;
+const MENU_CLASH_MODE_RULE: u32 = 1011;
+const MENU_CLASH_MODE_GLOBAL: u32 = 1012;
+const MENU_CLASH_MODE_DIRECT: u32 = 1013;
+const MENU_CLASH_SYS_PROXY: u32 = 1014;
+const MENU_CLASH_TUN: u32 = 1015;
 
 const CLSID_SHELL_WINDOWS: GUID = GUID::from_u128(0x9ba05972_f6a8_11cf_a442_00a0c90a8f39);
 const IID_I_SHELL_WINDOWS: GUID = GUID::from_u128(0x85cb6900_4d95_11cf_960c_0080c7f4ee85);
@@ -372,6 +378,9 @@ fn emit_event(rt: &mut DaemonRuntime, event: TrayDaemonEvent) {
 }
 
 fn show_tray_context_menu(rt: &mut DaemonRuntime) {
+    // Refresh live Clash/settings state right before rendering popup so checkmarks are never stale.
+    emit_event(rt, TrayDaemonEvent::ReloadConfig);
+
     // SAFETY: Creates a native Win32 popup menu destroyed before returning.
     let menu = unsafe { CreatePopupMenu() };
     if menu.is_null() {
@@ -397,6 +406,53 @@ fn show_tray_context_menu(rt: &mut DaemonRuntime) {
     );
     // SAFETY: Appends menu separator.
     unsafe { AppendMenuW(menu, MF_SEPARATOR, 0, null()) };
+
+    if rt.config.clash_enabled {
+        // SAFETY: Submenu ownership transfers to `menu` once attached via `MF_POPUP`.
+        let mode_sub = unsafe { CreatePopupMenu() };
+        if !mode_sub.is_null() {
+            let append_sub = |flags: u32, id: u32, text: &str| {
+                let wide = to_wide_z(text);
+                // SAFETY: `mode_sub` is valid and `wide` is NUL-terminated.
+                unsafe { AppendMenuW(mode_sub, flags, id as usize, wide.as_ptr()) };
+            };
+            append_sub(
+                check_flag(rt.config.clash_mode == 0),
+                MENU_CLASH_MODE_RULE,
+                if zh { "规则模式" } else { "Rule" },
+            );
+            append_sub(
+                check_flag(rt.config.clash_mode == 1),
+                MENU_CLASH_MODE_GLOBAL,
+                if zh { "全局代理" } else { "Global" },
+            );
+            append_sub(
+                check_flag(rt.config.clash_mode == 2),
+                MENU_CLASH_MODE_DIRECT,
+                if zh { "直连模式" } else { "Direct" },
+            );
+            let sub_lbl = to_wide_z(if zh { "代理模式" } else { "Proxy Mode" });
+            // SAFETY: Attaches `mode_sub` to `menu`; destroyed automatically by `DestroyMenu(menu)`.
+            unsafe { AppendMenuW(menu, MF_POPUP, mode_sub as usize, sub_lbl.as_ptr()) };
+        }
+        append(
+            check_flag(rt.config.clash_system_proxy),
+            MENU_CLASH_SYS_PROXY,
+            if zh { "系统代理" } else { "System Proxy" },
+        );
+        append(
+            check_flag(rt.config.clash_tun),
+            MENU_CLASH_TUN,
+            if zh { "TUN 模式" } else { "TUN Mode" },
+        );
+        append(
+            MF_STRING,
+            MENU_OPEN_CLASH,
+            if zh { "打开网络代理" } else { "Open Network Proxy" },
+        );
+        // SAFETY: Appends menu separator.
+        unsafe { AppendMenuW(menu, MF_SEPARATOR, 0, null()) };
+    }
 
     append(
         check_flag(rt.config.clipboard_enabled && !rt.config.clipboard_paused),
@@ -450,7 +506,7 @@ fn show_tray_context_menu(rt: &mut DaemonRuntime) {
             null(),
         )
     } as u32;
-    // SAFETY: Releases popup menu handle.
+    // SAFETY: Releases popup menu handle (and any attached `MF_POPUP` submenus).
     unsafe { DestroyMenu(menu) };
 
     match cmd {
@@ -458,6 +514,12 @@ fn show_tray_context_menu(rt: &mut DaemonRuntime) {
         MENU_QUICK_PASTE => {
             emit_event(rt, TrayDaemonEvent::QuickPasteHotkey { target_hwnd: 0 });
         }
+        MENU_OPEN_CLASH => emit_event(rt, TrayDaemonEvent::OpenClashWindow),
+        MENU_CLASH_MODE_RULE => emit_event(rt, TrayDaemonEvent::SetClashMode(0)),
+        MENU_CLASH_MODE_GLOBAL => emit_event(rt, TrayDaemonEvent::SetClashMode(1)),
+        MENU_CLASH_MODE_DIRECT => emit_event(rt, TrayDaemonEvent::SetClashMode(2)),
+        MENU_CLASH_SYS_PROXY => emit_event(rt, TrayDaemonEvent::ToggleClashSystemProxy),
+        MENU_CLASH_TUN => emit_event(rt, TrayDaemonEvent::ToggleClashTun),
         MENU_TOGGLE_CLIP_MONITOR => {
             rt.config.clipboard_paused = !rt.config.clipboard_paused;
             emit_event(
