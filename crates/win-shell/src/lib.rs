@@ -15,6 +15,8 @@ use std::sync::atomic::AtomicBool;
 #[cfg(windows)]
 mod default_explorer;
 #[cfg(windows)]
+mod device_watch;
+#[cfg(windows)]
 mod mft_service;
 #[cfg(windows)]
 mod native_context_menu;
@@ -33,7 +35,14 @@ mod tray_daemon;
 #[cfg(windows)]
 mod uninstall;
 #[cfg(windows)]
+mod usb_eject;
+#[cfg(windows)]
 mod win;
+
+#[cfg(windows)]
+pub use self::device_watch::{DeviceChangeEvent, DeviceChangeWatcher, decode_drive_unit_mask};
+#[cfg(windows)]
+pub use self::usb_eject::{EjectError, EjectOutcome, sanitize_volume_label};
 
 /// Physical/logical volume classification reported by Win32 `GetDriveTypeW`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -60,6 +69,18 @@ pub struct NativeDriveInfo {
     pub total_bytes: u64,
     /// Available free space for the calling user in bytes.
     pub free_bytes: u64,
+    /// Volume filesystem name (e.g. `"NTFS"`, `"exFAT"`, `"FAT32"`, `"UDF"`).
+    pub fs_type: String,
+    /// `true` when storage bus reports `BusTypeUsb` (covers USB external SSD/HDD reported as `DRIVE_FIXED`).
+    pub is_usb_bus: bool,
+    /// `true` when storage bus reports a virtual disk (`BusTypeVirtual` / `BusTypeFileBackedVirtual`).
+    pub is_virtual_disk: bool,
+    /// Resolved remote UNC path (`\\Server\Share`) for mapped network drives.
+    pub network_unc: Option<PathBuf>,
+    /// `true` when a mapped network drive is currently offline/disconnected.
+    pub network_disconnected: bool,
+    /// `true` when the volume appears BitLocker-locked (`FVE_E_LOCKED_VOLUME` / access denied with zero capacity).
+    pub bitlocker_locked: bool,
 }
 
 /// Per-module Windows Explorer (`HKCU\Software\Classes`) context menu configuration.
@@ -317,11 +338,82 @@ pub fn native_open_properties(path: &Path) -> Result<(), String> {
     }
 }
 
-/// Requests OS safe ejection of a removable/optical drive via `ShellExecuteExW` (`eject`).
+/// Layered OS safe ejection for USB drives, external USB SSDs, optical media, and virtual ISOs.
+pub fn native_eject_drive_detailed(root: &Path) -> Result<EjectOutcome, EjectError> {
+    #[cfg(windows)]
+    {
+        usb_eject::eject_drive_detailed(root)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = root;
+        Ok(EjectOutcome { message: String::new() })
+    }
+}
+
+/// Requests OS safe ejection of a removable/USB/optical drive, flattening errors to a message string.
 pub fn native_eject_drive(root: &Path) -> Result<(), String> {
     #[cfg(windows)]
     {
-        win::eject_drive(root)
+        usb_eject::eject_drive_detailed(root).map(|_| ()).map_err(|err| match err {
+            EjectError::Failed(msg) => msg,
+            EjectError::InUseByProcesses(procs) => {
+                let list = procs
+                    .iter()
+                    .map(|p| {
+                        let name = p
+                            .exe_path
+                            .file_name()
+                            .map(|n| n.to_string_lossy().into_owned())
+                            .filter(|s| !s.is_empty())
+                            .or_else(|| (!p.window_title.is_empty()).then(|| p.window_title.clone()))
+                            .unwrap_or_else(|| "Process".to_owned());
+                        format!("{name} (PID {})", p.pid)
+                    })
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                format!("Drive is in use by: {list}")
+            }
+        })
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = root;
+        Ok(())
+    }
+}
+
+/// Renames a Windows volume label via `SetVolumeLabelW`.
+pub fn native_set_volume_label(root: &Path, label: &str) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        usb_eject::set_volume_label(root, label)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (root, label);
+        Ok(())
+    }
+}
+
+/// Opens the native Windows Format Drive dialog (`SHFormatDrive`) on a non-blocking background thread.
+pub fn native_open_format_drive_dialog(root: &Path) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        usb_eject::open_format_drive_dialog(root)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = root;
+        Ok(())
+    }
+}
+
+/// Opens Windows Disk Cleanup (`cleanmgr.exe /d X`) for the given drive root.
+pub fn native_open_disk_cleanup(root: &Path) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        usb_eject::open_disk_cleanup(root)
     }
     #[cfg(not(windows))]
     {

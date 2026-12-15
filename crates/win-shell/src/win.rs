@@ -156,13 +156,31 @@ pub(super) fn drives_with_capacity() -> Vec<NativeDriveInfo> {
         }
 
         let mut vol_buf = [0_u16; 261];
-        // SAFETY: `wide_root` is null-terminated and `vol_buf` has exact length `vol_buf.len()`.
+        let mut fs_buf = [0_u16; 64];
+        // SAFETY: `wide_root` is null-terminated and buffers have exact stated lengths.
         let got_vol = unsafe {
-            GetVolumeInformationW(wide_root.as_ptr(), vol_buf.as_mut_ptr(), vol_buf.len() as u32, null_mut(), null_mut(), null_mut(), null_mut(), 0)
+            GetVolumeInformationW(
+                wide_root.as_ptr(),
+                vol_buf.as_mut_ptr(),
+                vol_buf.len() as u32,
+                null_mut(),
+                null_mut(),
+                null_mut(),
+                fs_buf.as_mut_ptr(),
+                fs_buf.len() as u32,
+            )
         };
+        // SAFETY: `GetLastError` retrieves the status of `GetVolumeInformationW`.
+        let vol_err = if got_vol == 0 { unsafe { GetLastError() } } else { 0 };
         let label = if got_vol != 0 {
             let len = vol_buf.iter().position(|&c| c == 0).unwrap_or(vol_buf.len());
             String::from_utf16_lossy(&vol_buf[..len]).trim().to_owned()
+        } else {
+            String::new()
+        };
+        let fs_type = if got_vol != 0 {
+            let len = fs_buf.iter().position(|&c| c == 0).unwrap_or(fs_buf.len());
+            String::from_utf16_lossy(&fs_buf[..len]).trim().to_owned()
         } else {
             String::new()
         };
@@ -177,10 +195,35 @@ pub(super) fn drives_with_capacity() -> Vec<NativeDriveInfo> {
             total = 0;
         }
 
-        // Skip empty optical / card-reader bays that have no inserted media.
-        if matches!(dtype, DRIVE_CDROM | DRIVE_REMOVABLE) && got_vol == 0 && got_space == 0 {
+        let letter = format!("{ch}:");
+        let (network_unc, wnet_disconnected) = if dtype == DRIVE_REMOTE {
+            super::usb_eject::query_network_unc(&letter)
+        } else {
+            (None, false)
+        };
+        let network_disconnected = dtype == DRIVE_REMOTE && (wnet_disconnected || (got_vol == 0 && got_space == 0));
+
+        const FVE_E_LOCKED_VOLUME: u32 = 0x8031_0000;
+        const ERROR_ACCESS_DENIED_CODE: u32 = 5;
+        let bitlocker_locked = matches!(dtype, DRIVE_FIXED | DRIVE_REMOVABLE)
+            && got_vol == 0
+            && (vol_err == FVE_E_LOCKED_VOLUME || (vol_err == ERROR_ACCESS_DENIED_CODE && got_space == 0));
+
+        // Skip empty optical / card-reader bays that have no inserted media (unless BitLocker-locked).
+        if matches!(dtype, DRIVE_CDROM | DRIVE_REMOVABLE) && got_vol == 0 && got_space == 0 && !bitlocker_locked {
             continue;
         }
+
+        let bus_type = if matches!(dtype, DRIVE_FIXED | DRIVE_REMOVABLE | DRIVE_CDROM) {
+            super::usb_eject::query_volume_bus_type(ch)
+        } else {
+            None
+        };
+        let is_usb_bus = bus_type == Some(super::usb_eject::BUS_TYPE_USB);
+        let is_virtual_disk = matches!(
+            bus_type,
+            Some(super::usb_eject::BUS_TYPE_VIRTUAL | super::usb_eject::BUS_TYPE_FILE_BACKED_VIRTUAL)
+        );
 
         let kind = match dtype {
             DRIVE_FIXED => NativeDriveKind::Fixed,
@@ -190,7 +233,19 @@ pub(super) fn drives_with_capacity() -> Vec<NativeDriveInfo> {
             DRIVE_RAMDISK => NativeDriveKind::RamDisk,
             _ => NativeDriveKind::Unknown,
         };
-        out.push(NativeDriveInfo { letter: format!("{ch}:"), label, kind, total_bytes: total, free_bytes: free_avail });
+        out.push(NativeDriveInfo {
+            letter,
+            label,
+            kind,
+            total_bytes: total,
+            free_bytes: free_avail,
+            fs_type,
+            is_usb_bus,
+            is_virtual_disk,
+            network_unc,
+            network_disconnected,
+            bitlocker_locked,
+        });
     }
     out
 }
@@ -324,10 +379,6 @@ fn shell_execute_verb_on_path(verb: &str, path: &Path) -> Result<(), String> {
 
 pub(super) fn open_properties(path: &Path) -> Result<(), String> {
     shell_execute_verb_on_path("properties", path)
-}
-
-pub(super) fn eject_drive(root: &Path) -> Result<(), String> {
-    shell_execute_verb_on_path("eject", root)
 }
 
 pub(super) fn current_user_sid() -> Option<String> {
