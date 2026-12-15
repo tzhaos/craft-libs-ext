@@ -21,6 +21,8 @@ mod mft_service;
 #[cfg(windows)]
 mod native_context_menu;
 #[cfg(windows)]
+mod network_shell;
+#[cfg(windows)]
 mod ntfs_scan;
 #[cfg(windows)]
 mod portable_shell;
@@ -43,6 +45,12 @@ mod win;
 
 #[cfg(windows)]
 pub use self::device_watch::{DeviceChangeEvent, DeviceChangeWatcher, decode_drive_unit_mask};
+#[cfg(windows)]
+pub use self::network_shell::{
+    MapNetworkDriveRequest, NativeNetworkHost, NativeNetworkShare, NativeNetworkShortcut,
+    NetworkAuthError, is_admin_hidden_share, is_auth_error_code, parse_bare_unc_host,
+    validate_map_drive_letter,
+};
 #[cfg(windows)]
 pub use self::usb_eject::{EjectError, EjectOutcome, sanitize_volume_label};
 #[cfg(windows)]
@@ -449,6 +457,105 @@ pub fn native_detach_disk_image_by_drive(root: &Path) -> Result<bool, String> {
     {
         let _ = root;
         Ok(false)
+    }
+}
+
+/// Discovers LAN SMB hosts (bounded time & depth) merged with active mapped-drive servers.
+#[must_use]
+pub fn native_discover_lan_hosts() -> Vec<NativeNetworkHost> {
+    #[cfg(windows)]
+    {
+        network_shell::discover_lan_hosts()
+    }
+    #[cfg(not(windows))]
+    {
+        Vec::new()
+    }
+}
+
+/// Enumerates disk shares exposed by `host` via `NetShareEnum`.
+pub fn native_enumerate_host_shares(
+    host: &str,
+) -> Result<Vec<NativeNetworkShare>, NetworkAuthError> {
+    #[cfg(windows)]
+    {
+        network_shell::enumerate_host_shares(host)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = host;
+        Ok(Vec::new())
+    }
+}
+
+/// Connects to an SMB host or share (`\\server\share`) with optional credentials & Credential Manager save.
+pub fn native_connect_network_share(
+    remote_unc: &str,
+    username: Option<&str>,
+    password: Option<&str>,
+    save_credential: bool,
+) -> Result<(), NetworkAuthError> {
+    #[cfg(windows)]
+    {
+        network_shell::connect_network_share(remote_unc, username, password, save_credential)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (remote_unc, username, password, save_credential);
+        Ok(())
+    }
+}
+
+/// Maps an SMB share to a Windows drive letter (`D:`..`Z:`) via `WNetAddConnection2W`.
+pub fn native_map_network_drive(
+    req: &MapNetworkDriveRequest,
+) -> Result<PathBuf, NetworkAuthError> {
+    #[cfg(windows)]
+    {
+        network_shell::map_network_drive(req)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = req;
+        Ok(PathBuf::new())
+    }
+}
+
+/// Disconnects a mapped network drive via `WNetCancelConnection2W`.
+pub fn native_disconnect_network_drive(letter_or_root: &Path, force: bool) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        network_shell::disconnect_network_drive(letter_or_root, force)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (letter_or_root, force);
+        Ok(())
+    }
+}
+
+/// Lists Windows Network Shortcuts under `%AppData%\Microsoft\Windows\Network Shortcuts`.
+#[must_use]
+pub fn native_list_network_shortcuts() -> Vec<NativeNetworkShortcut> {
+    #[cfg(windows)]
+    {
+        network_shell::list_network_shortcuts()
+    }
+    #[cfg(not(windows))]
+    {
+        Vec::new()
+    }
+}
+
+/// Opens Windows Advanced Sharing Settings (`Network and Sharing Center -> Advanced`).
+pub fn native_open_advanced_sharing_settings() -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        network_shell::open_advanced_sharing_settings()
+    }
+    #[cfg(not(windows))]
+    {
+        Ok(())
     }
 }
 
