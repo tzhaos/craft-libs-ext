@@ -42,6 +42,8 @@ mod usb_eject;
 mod virtual_disk;
 #[cfg(windows)]
 mod win;
+#[cfg(windows)]
+mod wpd_devices;
 
 #[cfg(windows)]
 pub use self::device_watch::{DeviceChangeEvent, DeviceChangeWatcher, decode_drive_unit_mask};
@@ -55,6 +57,14 @@ pub use self::network_shell::{
 pub use self::usb_eject::{EjectError, EjectOutcome, sanitize_volume_label};
 #[cfg(windows)]
 pub use self::virtual_disk::{detect_new_drive_root_from_masks, is_mountable_disk_image_path};
+#[cfg(windows)]
+pub use self::wpd_devices::{
+    NativePortableDevice, NativePortableDeviceKind, NativePortableEntry, WPD_OBJECT_ID_DEVICE,
+    classify_portable_device_kind, native_create_portable_folder, native_delete_portable_object,
+    native_discover_portable_devices, native_export_portable_object,
+    native_import_file_to_portable, native_list_portable_objects, normalize_wpd_parent_id,
+    sanitize_portable_filename,
+};
 
 /// Physical/logical volume classification reported by Win32 `GetDriveTypeW`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
