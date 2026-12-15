@@ -29,6 +29,8 @@ mod portable_shell;
 #[cfg(windows)]
 mod process_install;
 #[cfg(windows)]
+mod proxy_shell;
+#[cfg(windows)]
 mod shell_menu;
 #[cfg(windows)]
 mod sys_monitor;
@@ -52,6 +54,12 @@ pub use self::network_shell::{
     MapNetworkDriveRequest, NativeNetworkHost, NativeNetworkShare, NativeNetworkShortcut,
     NetworkAuthError, is_admin_hidden_share, is_auth_error_code, parse_bare_unc_host,
     validate_map_drive_letter,
+};
+#[cfg(windows)]
+pub use self::proxy_shell::{
+    DEFAULT_SYSTEM_PROXY_BYPASS, SystemProxySnapshot, native_get_system_proxy,
+    native_is_process_elevated, native_restore_system_proxy, native_set_system_proxy,
+    normalize_proxy_bypass_list, normalize_proxy_server_value,
 };
 #[cfg(windows)]
 pub use self::usb_eject::{EjectError, EjectOutcome, sanitize_volume_label};
